@@ -1,12 +1,13 @@
 # Straight-RS
 
-A fast, easy-to-use **[Lavalink v4](https://lavalink.dev) client for Rust.**
+A fast, easy-to-use **[Lavalink v4](https://lavalink.dev)** /
+**[NodeLink](https://nodelink.js.org)** client for Rust.
 
-Lavalink is a standalone audio server for Discord bots. Straight-RS connects
-your Rust process to one or more Lavalink servers, loads tracks, and controls
+Lavalink and NodeLink are standalone audio servers for Discord bots. Straight-RS
+connects your Rust process to one or more of them, loads tracks, and controls
 playback. Choose whether that process is your bot or a separate playback worker;
 any process failure stops its in-memory client, Gateway session, and voice
-coordination. Lavalink's resume window may help with a transient reconnect, but
+coordination. The server's resume window may help with a transient reconnect, but
 it does not keep a dead application process alive.
 
 - **Works with any Discord library.** Nothing is tied to serenity, twilight or
@@ -16,9 +17,10 @@ it does not keep a dead application process alive.
 - **Reliable.** Automatic reconnect, session resume, and moving players to
   another node when one goes down.
 - **Complete.** All Lavalink v4 REST endpoints, filters and events, plus
-  multi-node load balancing.
+  multi-node load balancing and [official NodeLink](#nodelink) extras.
 
-> Requires Rust 1.97 or newer (edition 2024) and a running Lavalink v4 server.
+> Requires Rust 1.97 or newer (edition 2024) and a running Lavalink v4 or
+> NodeLink server.
 
 ## Install
 
@@ -266,14 +268,32 @@ command/API process cannot keep that playback alive. A new worker may reconnect
 within Lavalink's configured session-resume window, but process supervision is
 still required and playback continuity is not guaranteed across process death.
 
+## NodeLink
+
+Straight-RS implements the [minimum NodeLink client requirements](https://nodelink.js.org/docs/minimum-client-requirements):
+
+| Area | API |
+|------|-----|
+| Lyrics | `client.load_lyrics(encoded, lang)` |
+| Chapters | `client.load_chapters(encoded)` |
+| Mixer | `player.add_mix` / `mixes` / `set_mix_volume` / `remove_mix`; events `MixStarted` / `MixEnded` |
+| SponsorBlock | `player.sponsorblock` / `update_sponsorblock` / `set_sponsorblock_segments` / `clear_sponsorblock`; segment events |
+| Extra filters | `echo`, `chorus`, `compressor`, `highPass`, `phaser`, `spatial` on `Filters` |
+| Voice receive | `player.voice_receive()` (experimental binary WebSocket) |
+| Update extras | `UpdateTrack::audio_track_id`; `voice.channelId` already required |
+| Search prefixes | `straight_rs::nodelink::SEARCH_PREFIXES` (pass any prefix to `load`) |
+
+`/v4/info` accepts NodeLink payloads (`isNodelink`, no `jvm`/`lavaplayer`). Detect with `info.is_nodelink()`.
+
 ## DAVE (end-to-end encrypted voice)
 
 Since March 2026 Discord requires DAVE, its end-to-end encryption for voice.
-The encryption itself runs inside Lavalink, so you only need:
+The encryption itself runs inside the audio server, so you only need:
 
-- **Lavalink 4.2.0 or newer.** Older servers cannot speak DAVE and Discord closes
-  their voice connections with code 4017. Straight-RS logs a warning when it
-  connects to such a node, and `node.supports_dave().await` tells you in code.
+- **Lavalink 4.2.0+ or NodeLink.** Older Lavalink builds cannot speak DAVE and
+  Discord closes their voice connections with code 4017. Straight-RS logs a
+  warning when it connects to such a node, and `node.supports_dave().await`
+  tells you in code (NodeLink is treated as DAVE-capable via `isNodelink`).
 - **The voice channel id with every voice state.** Straight-RS always sends it
   (`VoiceState::channel_id` is required), so there is nothing extra to do when
   you use `voice_state_update` / `voice_server_update` or the adapters.

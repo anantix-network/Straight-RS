@@ -9,8 +9,9 @@ use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
 use serde::de::DeserializeOwned;
 use std::time::Duration;
 use straight_rs_model::{
-    GuildId, Info, LoadResult, Player, RestError, RoutePlannerStatus, Session, SessionUpdate,
-    Stats, Track, UpdatePlayer,
+    AddMix, Chapter, GuildId, Info, LoadResult, LyricsLoadResult, MixLayer, Player,
+    PlayerSponsorBlockState, RestError, RoutePlannerStatus, Session, SessionUpdate,
+    SetSponsorBlockSegments, Stats, Track, UpdateMix, UpdatePlayer, UpdateSponsorBlock,
 };
 
 #[cfg(feature = "tls")]
@@ -247,5 +248,123 @@ impl RestClient {
         self.write(Method::POST, "/v4/routeplanner/free/all", None)
             .await
             .map(|_| ())
+    }
+
+    /// `GET /v4/loadlyrics` (NodeLink).
+    pub async fn load_lyrics(&self, encoded: &str, lang: Option<&str>) -> Result<LyricsLoadResult> {
+        let mut path = format!("/v4/loadlyrics?encodedTrack={}", enc(encoded));
+        if let Some(lang) = lang {
+            path.push_str("&lang=");
+            path.push_str(&enc(lang));
+        }
+        self.get_json(&path).await
+    }
+
+    /// `GET /v4/loadchapters` (NodeLink; YouTube chapters).
+    pub async fn load_chapters(&self, encoded: &str) -> Result<Vec<Chapter>> {
+        self.get_json(&format!("/v4/loadchapters?encodedTrack={}", enc(encoded)))
+            .await
+    }
+
+    pub async fn add_mix(&self, session: &str, guild: GuildId, body: &AddMix) -> Result<MixLayer> {
+        let path = format!("/v4/sessions/{}/players/{}/mix", enc(session), guild);
+        let out = self
+            .write(Method::POST, &path, Some(serde_json::to_vec(body)?))
+            .await?;
+        Ok(serde_json::from_slice(&out)?)
+    }
+
+    pub async fn get_mixes(&self, session: &str, guild: GuildId) -> Result<Vec<MixLayer>> {
+        self.get_json(&format!(
+            "/v4/sessions/{}/players/{}/mix",
+            enc(session),
+            guild
+        ))
+        .await
+    }
+
+    pub async fn update_mix(
+        &self,
+        session: &str,
+        guild: GuildId,
+        mix_id: &str,
+        body: &UpdateMix,
+    ) -> Result<MixLayer> {
+        let path = format!(
+            "/v4/sessions/{}/players/{}/mix/{}",
+            enc(session),
+            guild,
+            enc(mix_id)
+        );
+        let out = self
+            .write(Method::PATCH, &path, Some(serde_json::to_vec(body)?))
+            .await?;
+        Ok(serde_json::from_slice(&out)?)
+    }
+
+    pub async fn remove_mix(&self, session: &str, guild: GuildId, mix_id: &str) -> Result<()> {
+        let path = format!(
+            "/v4/sessions/{}/players/{}/mix/{}",
+            enc(session),
+            guild,
+            enc(mix_id)
+        );
+        self.write(Method::DELETE, &path, None).await.map(|_| ())
+    }
+
+    pub async fn get_sponsorblock(
+        &self,
+        session: &str,
+        guild: GuildId,
+    ) -> Result<PlayerSponsorBlockState> {
+        self.get_json(&format!(
+            "/v4/sessions/{}/players/{}/sponsorblock",
+            enc(session),
+            guild
+        ))
+        .await
+    }
+
+    pub async fn update_sponsorblock(
+        &self,
+        session: &str,
+        guild: GuildId,
+        body: &UpdateSponsorBlock,
+    ) -> Result<PlayerSponsorBlockState> {
+        let path = format!(
+            "/v4/sessions/{}/players/{}/sponsorblock",
+            enc(session),
+            guild
+        );
+        let out = self
+            .write(Method::PATCH, &path, Some(serde_json::to_vec(body)?))
+            .await?;
+        Ok(serde_json::from_slice(&out)?)
+    }
+
+    pub async fn set_sponsorblock_segments(
+        &self,
+        session: &str,
+        guild: GuildId,
+        body: &SetSponsorBlockSegments,
+    ) -> Result<PlayerSponsorBlockState> {
+        let path = format!(
+            "/v4/sessions/{}/players/{}/sponsorblock",
+            enc(session),
+            guild
+        );
+        let out = self
+            .write(Method::POST, &path, Some(serde_json::to_vec(body)?))
+            .await?;
+        Ok(serde_json::from_slice(&out)?)
+    }
+
+    pub async fn clear_sponsorblock(&self, session: &str, guild: GuildId) -> Result<()> {
+        let path = format!(
+            "/v4/sessions/{}/players/{}/sponsorblock",
+            enc(session),
+            guild
+        );
+        self.write(Method::DELETE, &path, None).await.map(|_| ())
     }
 }

@@ -77,4 +77,7 @@ pub struct UpdateTrack {
     pub identifier: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub user_data: Option<Value>,
+    /// NodeLink: select an alternate audio stream (e.g. YouTube auto-dub).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub audio_track_id: Option<String>,
 }

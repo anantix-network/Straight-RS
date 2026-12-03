@@ -120,9 +120,9 @@ impl Node {
             .await
             .map(String::as_str)
     }
-    /// Whether this Lavalink version can speak DAVE, Discord's end-to-end encrypted
-    /// voice protocol (first supported in Lavalink 4.2.0). Discord requires DAVE for
-    /// voice calls, so older servers get their voice connections closed with code 4017
+    /// Whether this server can speak DAVE, Discord's end-to-end encrypted voice
+    /// protocol. Lavalink needs 4.2.0+; NodeLink reports DAVE support via
+    /// `isNodelink`. Discord closes voice without DAVE with code 4017
     /// (see [`Event::is_dave_required`]). Fetches `/v4/info` once and caches it.
     pub async fn supports_dave(&self) -> Result<bool> {
         Ok(dave_supported(self.info().await?))
@@ -273,7 +273,7 @@ impl Node {
                     Ok(true) => {}
                     Ok(false) => tracing::warn!(
                         node = node.index,
-                        "Lavalink is older than 4.2.0 and cannot speak DAVE; Discord closes voice connections without it (close code 4017). Upgrade Lavalink."
+                        "Server cannot speak DAVE (needs Lavalink 4.2.0+ or NodeLink); Discord closes voice connections without it (close code 4017)."
                     ),
                     Err(e) => tracing::debug!(node = node.index, error = %e, "could not check DAVE support"),
                 }
@@ -300,7 +300,7 @@ impl Node {
     }
 }
 
-/// DAVE needs Lavalink 4.2.0 or newer.
+/// DAVE needs Lavalink 4.2.0+ or any NodeLink build (`isNodelink: true`).
 fn dave_supported(info: &Info) -> bool {
-    (info.version.major, info.version.minor) >= (4, 2)
+    info.is_nodelink() || (info.version.major, info.version.minor) >= (4, 2)
 }

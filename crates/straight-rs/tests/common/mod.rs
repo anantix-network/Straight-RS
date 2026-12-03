@@ -25,6 +25,7 @@ pub struct Recorded {
 #[derive(Clone, Debug)]
 enum Push {
     Text(String),
+    Binary(Vec<u8>),
     Close,
 }
 
@@ -38,6 +39,10 @@ pub struct MockState {
     pub fail_next_gets: AtomicU32,
     /// Lavalink version the mock reports on `/version` and `/v4/info`.
     pub server_version: Mutex<(u32, u32, u32)>,
+    /// When true, `/v4/info` looks like NodeLink (`isNodelink`, no jvm).
+    pub is_nodelink: AtomicBool,
+    pub mixes: Mutex<HashMap<String, Value>>,
+    pub sponsorblock: Mutex<HashMap<String, Value>>,
     pub patch_delay_ms: AtomicU32,
     pub delete_delay_ms: AtomicU32,
     pub in_flight: AtomicU32,
@@ -80,6 +85,9 @@ impl Mock {
             load_response: Mutex::new(None),
             fail_next_gets: AtomicU32::new(0),
             server_version: Mutex::new((4, 0, 8)),
+            is_nodelink: AtomicBool::new(false),
+            mixes: Mutex::new(HashMap::new()),
+            sponsorblock: Mutex::new(HashMap::new()),
             patch_delay_ms: AtomicU32::new(0),
             delete_delay_ms: AtomicU32::new(0),
             in_flight: AtomicU32::new(0),
@@ -91,6 +99,7 @@ impl Mock {
         });
         let app = Router::new()
             .route("/v4/websocket", get(ws_handler))
+            .route("/v4/websocket/voice/{guild}", get(voice_ws_handler))
             .fallback(rest_handler)
             .with_state(state.clone());
         let listener = loop {
@@ -124,6 +133,12 @@ impl Mock {
         let _ = self.kill.send(true);
         self.server.abort();
         self.close_ws();
+    }
+    pub fn set_nodelink(&self, enabled: bool) {
+        self.state.is_nodelink.store(enabled, SeqCst);
+    }
+    pub fn push_binary(&self, data: Vec<u8>) {
+        let _ = self.state.push.send(Push::Binary(data));
     }
     pub fn set_version(&self, major: u32, minor: u32, patch: u32) {
         *self.state.server_version.lock().unwrap() = (major, minor, patch);
@@ -182,6 +197,36 @@ async fn ws_handler(
     ws.on_upgrade(move |socket| ws_session(s, socket))
 }
 
+async fn voice_ws_handler(
+    State(s): State<Arc<MockState>>,
+    headers: HeaderMap,
+    ws: WebSocketUpgrade,
+) -> Response {
+    s.ws_headers.lock().unwrap().push(headers);
+    ws.on_upgrade(move |socket| voice_ws_session(s, socket))
+}
+
+async fn voice_ws_session(s: Arc<MockState>, mut socket: WebSocket) {
+    let mut rx = s.push.subscribe();
+    loop {
+        tokio::select! {
+            m = rx.recv() => match m {
+                Ok(Push::Binary(b)) => {
+                    if socket.send(Message::Binary(Bytes::from(b))).await.is_err() {
+                        break;
+                    }
+                }
+                Ok(Push::Close) | Err(broadcast::error::RecvError::Closed) => break,
+                Ok(Push::Text(_)) | Err(_) => {}
+            },
+            incoming = socket.recv() => match incoming {
+                Some(Ok(_)) => {}
+                _ => break,
+            },
+        }
+    }
+}
+
 async fn ws_session(s: Arc<MockState>, mut socket: WebSocket) {
     let mut rx = s.push.subscribe();
     let resumed = s.resumed.load(SeqCst);
@@ -200,6 +245,7 @@ async fn ws_session(s: Arc<MockState>, mut socket: WebSocket) {
         tokio::select! {
             m = rx.recv() => match m {
                 Ok(Push::Text(t)) => { if socket.send(Message::Text(t.into())).await.is_err() { break; } }
+                Ok(Push::Binary(_)) => {}
                 Ok(Push::Close) | Err(broadcast::error::RecvError::Closed) => break,
                 Err(_) => {}
             },
@@ -313,9 +359,99 @@ async fn rest_handler(
         }
         ("GET", ["v4", "info"]) => {
             let (a, b, c) = *s.server_version.lock().unwrap();
-            Json(json!({"version": {"semver": format!("{a}.{b}.{c}"), "major": a, "minor": b, "patch": c,
-            "preRelease": null, "build": null}, "buildTime": 1, "git": {"branch": "m", "commit": "c", "commitTime": 1},
-            "jvm": "17", "lavaplayer": "2", "sourceManagers": ["youtube"], "filters": ["volume"], "plugins": []})).into_response()
+            let version = json!({"semver": format!("{a}.{b}.{c}"), "major": a, "minor": b, "patch": c,
+                "preRelease": null, "build": null});
+            if s.is_nodelink.load(SeqCst) {
+                Json(
+                    json!({"version": version, "node": "v22.0.0", "isNodelink": true,
+                    "sourceManagers": ["youtube"], "filters": ["volume", "echo"], "plugins": []}),
+                )
+                .into_response()
+            } else {
+                Json(json!({"version": version, "buildTime": 1, "git": {"branch": "m", "commit": "c", "commitTime": 1},
+                    "jvm": "17", "lavaplayer": "2", "sourceManagers": ["youtube"], "filters": ["volume"], "plugins": []}))
+                    .into_response()
+            }
+        }
+        ("GET", ["v4", "loadlyrics"]) => Json(json!({
+            "loadType": "lyrics",
+            "data": {"synced": true, "lang": "en", "source": "youtube",
+                "lines": [{"text": "hi", "time": 0.0, "duration": 1000.0}]}
+        }))
+        .into_response(),
+        ("GET", ["v4", "loadchapters"]) => Json(json!([
+            {"title": "Intro", "startTime": 0, "endTime": 1000, "duration": 1000, "thumbnails": []}
+        ]))
+        .into_response(),
+        ("POST", ["v4", "sessions", _, "players", gid, "mix"]) => {
+            let mix_id = format!("mix-{gid}");
+            let layer = json!({
+                "mixId": mix_id,
+                "volume": body_json.get("volume").cloned().unwrap_or(json!(0.8)),
+                "track": track_json("MIX")
+            });
+            s.mixes.lock().unwrap().insert(mix_id, layer.clone());
+            Json(layer).into_response()
+        }
+        ("GET", ["v4", "sessions", _, "players", gid, "mix"]) => {
+            let layers: Vec<_> = s
+                .mixes
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|(id, _)| id.contains(*gid))
+                .map(|(_, v)| v.clone())
+                .collect();
+            Json(layers).into_response()
+        }
+        ("PATCH", ["v4", "sessions", _, "players", _, "mix", mix_id]) => {
+            let mut mixes = s.mixes.lock().unwrap();
+            let layer = mixes.entry(mix_id.to_string()).or_insert_with(
+                || json!({"mixId": mix_id, "volume": 0.8, "track": track_json("MIX")}),
+            );
+            if let Some(v) = body_json.get("volume") {
+                layer["volume"] = v.clone();
+            }
+            Json(layer.clone()).into_response()
+        }
+        ("DELETE", ["v4", "sessions", _, "players", _, "mix", mix_id]) => {
+            s.mixes.lock().unwrap().remove(*mix_id);
+            StatusCode::NO_CONTENT.into_response()
+        }
+        ("GET", ["v4", "sessions", _, "players", gid, "sponsorblock"]) => {
+            let default = json!({
+                "enabled": false, "categories": [], "actionTypes": ["skip"], "segments": [],
+                "lastSkippedUuid": null, "skipMarginMs": 150
+            });
+            Json(
+                s.sponsorblock
+                    .lock()
+                    .unwrap()
+                    .get(*gid)
+                    .cloned()
+                    .unwrap_or(default),
+            )
+            .into_response()
+        }
+        ("PATCH", ["v4", "sessions", _, "players", gid, "sponsorblock"])
+        | ("POST", ["v4", "sessions", _, "players", gid, "sponsorblock"]) => {
+            let mut map = s.sponsorblock.lock().unwrap();
+            let state = map.entry(gid.to_string()).or_insert_with(|| {
+                json!({
+                    "enabled": false, "categories": [], "actionTypes": ["skip"], "segments": [],
+                    "lastSkippedUuid": null, "skipMarginMs": 150
+                })
+            });
+            if let Some(obj) = body_json.as_object() {
+                for (k, v) in obj {
+                    state[k] = v.clone();
+                }
+            }
+            Json(state.clone()).into_response()
+        }
+        ("DELETE", ["v4", "sessions", _, "players", gid, "sponsorblock"]) => {
+            s.sponsorblock.lock().unwrap().remove(*gid);
+            StatusCode::NO_CONTENT.into_response()
         }
         ("GET", ["v4", "stats"]) => Json(json!({"players": 3, "playingPlayers": 1, "uptime": 9,
             "memory": {"free": 1, "used": 1, "allocated": 1, "reservable": 1},

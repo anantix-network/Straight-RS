@@ -22,6 +22,15 @@ async fn dave_needs_lavalink_4_2_or_newer() {
 }
 
 #[tokio::test]
+async fn nodelink_reports_dave_even_on_3_x() {
+    let mock = Mock::start().await;
+    mock.set_version(3, 3, 0);
+    mock.set_nodelink(true);
+    let c = client(&[&mock]).await;
+    assert!(c.nodes()[0].supports_dave().await.unwrap());
+}
+
+#[tokio::test]
 async fn websocket_closed_4017_is_recognised_as_dave_required() {
     let mock = Mock::start().await;
     let c = client(&[&mock]).await;

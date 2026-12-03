@@ -25,6 +25,8 @@ pub struct Memory {
 pub struct Cpu {
     pub cores: u32,
     pub system_load: f64,
+    /// Lavalink load; NodeLink cluster stats may send `nodelinkLoad` instead.
+    #[serde(alias = "nodelinkLoad")]
     pub lavalink_load: f64,
 }
 
@@ -33,4 +35,7 @@ pub struct FrameStats {
     pub sent: i64,
     pub nulled: i64,
     pub deficit: i64,
+    /// Present on some NodeLink stats payloads.
+    #[serde(default)]
+    pub expected: Option<i64>,
 }

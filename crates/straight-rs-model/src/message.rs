@@ -1,3 +1,4 @@
+use crate::nodelink::{MixEndReason, SponsorBlockSegment};
 use crate::{Exception, GuildId, PlayerState, Stats, Track};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -63,6 +64,29 @@ pub enum Event {
         reason: String,
         by_remote: bool,
     },
+    #[serde(rename = "MixStartedEvent", rename_all = "camelCase")]
+    MixStarted {
+        guild_id: GuildId,
+        mix_id: String,
+        track: Track,
+        volume: f64,
+    },
+    #[serde(rename = "MixEndedEvent", rename_all = "camelCase")]
+    MixEnded {
+        guild_id: GuildId,
+        mix_id: String,
+        reason: MixEndReason,
+    },
+    #[serde(rename = "SponsorBlockSegmentsLoadedEvent", rename_all = "camelCase")]
+    SponsorBlockSegmentsLoaded {
+        guild_id: GuildId,
+        segments: Vec<SponsorBlockSegment>,
+    },
+    #[serde(rename = "SponsorBlockSegmentSkippedEvent", rename_all = "camelCase")]
+    SponsorBlockSegmentSkipped {
+        guild_id: GuildId,
+        segment: SponsorBlockSegment,
+    },
 }
 
 impl Event {
@@ -72,7 +96,11 @@ impl Event {
             | Self::TrackEnd { guild_id, .. }
             | Self::TrackException { guild_id, .. }
             | Self::TrackStuck { guild_id, .. }
-            | Self::WebSocketClosed { guild_id, .. } => *guild_id,
+            | Self::WebSocketClosed { guild_id, .. }
+            | Self::MixStarted { guild_id, .. }
+            | Self::MixEnded { guild_id, .. }
+            | Self::SponsorBlockSegmentsLoaded { guild_id, .. }
+            | Self::SponsorBlockSegmentSkipped { guild_id, .. } => *guild_id,
         }
     }
 }

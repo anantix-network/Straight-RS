@@ -4,7 +4,9 @@ use crate::TrackEndReason;
 pub const DAVE_REQUIRED_CLOSE_CODE: u16 = 4017;
 use serde_json::Value;
 use std::sync::Arc;
-use straight_rs_model::{self as model, Exception, GuildId, PlayerState, Stats, Track};
+use straight_rs_model::{
+    self as model, Exception, GuildId, MixEndReason, PlayerState, SponsorBlockSegment, Stats, Track,
+};
 
 #[derive(Clone, Debug)]
 #[non_exhaustive]
@@ -59,6 +61,29 @@ pub enum Event {
         reason: String,
         by_remote: bool,
     },
+    MixStarted {
+        node: usize,
+        guild: GuildId,
+        mix_id: Arc<str>,
+        track: Arc<Track>,
+        volume: f64,
+    },
+    MixEnded {
+        node: usize,
+        guild: GuildId,
+        mix_id: Arc<str>,
+        reason: MixEndReason,
+    },
+    SponsorBlockSegmentsLoaded {
+        node: usize,
+        guild: GuildId,
+        segments: Arc<[SponsorBlockSegment]>,
+    },
+    SponsorBlockSegmentSkipped {
+        node: usize,
+        guild: GuildId,
+        segment: Arc<SponsorBlockSegment>,
+    },
     PlayerMigrated {
         guild: GuildId,
         from: usize,
@@ -80,14 +105,18 @@ impl Event {
             | Self::TrackException { guild, .. }
             | Self::TrackStuck { guild, .. }
             | Self::WebSocketClosed { guild, .. }
+            | Self::MixStarted { guild, .. }
+            | Self::MixEnded { guild, .. }
+            | Self::SponsorBlockSegmentsLoaded { guild, .. }
+            | Self::SponsorBlockSegmentSkipped { guild, .. }
             | Self::PlayerMigrated { guild, .. } => Some(*guild),
             _ => None,
         }
     }
 
     /// True when Discord closed the voice connection with code 4017: the voice server
-    /// requires DAVE (end-to-end encrypted voice) and Lavalink did not speak it.
-    /// Upgrade Lavalink to 4.2.0 or newer.
+    /// requires DAVE (end-to-end encrypted voice) and the audio server did not speak it.
+    /// Upgrade Lavalink to 4.2.0+ or use NodeLink.
     pub fn is_dave_required(&self) -> bool {
         matches!(self, Self::WebSocketClosed { code, .. } if *code == DAVE_REQUIRED_CLOSE_CODE)
     }
@@ -146,6 +175,42 @@ impl Event {
                 reason,
                 by_remote,
             },
+            model::Event::MixStarted {
+                guild_id,
+                mix_id,
+                track,
+                volume,
+            } => Self::MixStarted {
+                node,
+                guild: guild_id,
+                mix_id: mix_id.into(),
+                track: Arc::new(track),
+                volume,
+            },
+            model::Event::MixEnded {
+                guild_id,
+                mix_id,
+                reason,
+            } => Self::MixEnded {
+                node,
+                guild: guild_id,
+                mix_id: mix_id.into(),
+                reason,
+            },
+            model::Event::SponsorBlockSegmentsLoaded { guild_id, segments } => {
+                Self::SponsorBlockSegmentsLoaded {
+                    node,
+                    guild: guild_id,
+                    segments: segments.into(),
+                }
+            }
+            model::Event::SponsorBlockSegmentSkipped { guild_id, segment } => {
+                Self::SponsorBlockSegmentSkipped {
+                    node,
+                    guild: guild_id,
+                    segment: Arc::new(segment),
+                }
+            }
         }
     }
 }

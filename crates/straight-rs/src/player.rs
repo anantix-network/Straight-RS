@@ -3,10 +3,14 @@ use crate::state::{PlayerInner, PlayerSnapshot, lock};
 use crate::voice::VoiceAssembler;
 use crate::{
     ChannelId, Error, Event, Filters, GuildId, LavalinkClient, Result, Track, UpdatePlayer,
-    UpdateTrack, VoiceOutcome, VoiceServerUpdate, VoiceState, VoiceStateUpdate,
+    UpdateTrack, VoiceOutcome, VoiceReceive, VoiceServerUpdate, VoiceState, VoiceStateUpdate,
 };
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
+use straight_rs_model::{
+    AddMix, MixLayer, MixTrack, PlayerSponsorBlockState, SetSponsorBlockSegments, UpdateMix,
+    UpdateSponsorBlock,
+};
 use tokio::sync::broadcast;
 use tokio::sync::broadcast::error::RecvError;
 
@@ -205,6 +209,93 @@ impl Player {
             filters: Some(filters),
             ..Default::default()
         })
+        .await
+    }
+
+    async fn session_rest(&self) -> Result<(Arc<String>, Arc<crate::Node>)> {
+        let node = self.hub.node_for(&self.inner)?;
+        let sid = node.session_id().ok_or(Error::NoNode)?;
+        Ok((sid, node))
+    }
+
+    /// Overlay a secondary track (NodeLink mixer).
+    pub async fn add_mix(
+        &self,
+        encoded: impl Into<Arc<str>>,
+        volume: Option<f64>,
+    ) -> Result<MixLayer> {
+        let (sid, node) = self.session_rest().await?;
+        node.rest()
+            .add_mix(
+                &sid,
+                self.inner.guild,
+                &AddMix {
+                    track: MixTrack {
+                        encoded: encoded.into(),
+                        user_data: None,
+                    },
+                    volume,
+                },
+            )
+            .await
+    }
+
+    pub async fn mixes(&self) -> Result<Vec<MixLayer>> {
+        let (sid, node) = self.session_rest().await?;
+        node.rest().get_mixes(&sid, self.inner.guild).await
+    }
+
+    pub async fn set_mix_volume(&self, mix_id: &str, volume: f64) -> Result<MixLayer> {
+        let (sid, node) = self.session_rest().await?;
+        node.rest()
+            .update_mix(&sid, self.inner.guild, mix_id, &UpdateMix { volume })
+            .await
+    }
+
+    pub async fn remove_mix(&self, mix_id: &str) -> Result<()> {
+        let (sid, node) = self.session_rest().await?;
+        node.rest().remove_mix(&sid, self.inner.guild, mix_id).await
+    }
+
+    pub async fn sponsorblock(&self) -> Result<PlayerSponsorBlockState> {
+        let (sid, node) = self.session_rest().await?;
+        node.rest().get_sponsorblock(&sid, self.inner.guild).await
+    }
+
+    pub async fn update_sponsorblock(
+        &self,
+        upd: UpdateSponsorBlock,
+    ) -> Result<PlayerSponsorBlockState> {
+        let (sid, node) = self.session_rest().await?;
+        node.rest()
+            .update_sponsorblock(&sid, self.inner.guild, &upd)
+            .await
+    }
+
+    pub async fn set_sponsorblock_segments(
+        &self,
+        segments: SetSponsorBlockSegments,
+    ) -> Result<PlayerSponsorBlockState> {
+        let (sid, node) = self.session_rest().await?;
+        node.rest()
+            .set_sponsorblock_segments(&sid, self.inner.guild, &segments)
+            .await
+    }
+
+    pub async fn clear_sponsorblock(&self) -> Result<()> {
+        let (sid, node) = self.session_rest().await?;
+        node.rest().clear_sponsorblock(&sid, self.inner.guild).await
+    }
+
+    /// Open NodeLink voice-receive WebSocket for this guild (experimental).
+    pub async fn voice_receive(&self) -> Result<VoiceReceive> {
+        let node = self.hub.node_for(&self.inner)?;
+        VoiceReceive::connect(
+            &node.cfg,
+            self.inner.guild,
+            self.hub.user_id,
+            &self.hub.client_name,
+        )
         .await
     }
 

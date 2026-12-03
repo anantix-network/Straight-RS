@@ -1,4 +1,4 @@
-//! Straight-RS — a fast, complete Lavalink v4 client.
+//! Straight-RS — a fast, complete Lavalink v4 client with NodeLink support.
 pub(crate) mod backoff;
 pub mod balancer;
 mod config;
@@ -20,11 +20,24 @@ mod event;
 mod gateway;
 pub(crate) mod state;
 mod voice;
+mod voice_receive;
 
 pub use event::{DAVE_REQUIRED_CLOSE_CODE, Event};
 pub use gateway::{BoxFuture, VoiceGateway};
 pub use state::PlayerSnapshot;
 pub use voice::{VoiceOutcome, VoiceServerUpdate, VoiceStateUpdate};
+pub use voice_receive::{
+    VoiceReceive, VoiceReceiveFormat, VoiceReceiveFrame, VoiceReceiveOp, encode_frame, parse_frame,
+};
+
+/// NodeLink helpers (search prefixes and related constants).
+pub mod nodelink {
+    pub use straight_rs_model::{
+        AddMix, Chapter, ChapterThumbnail, Lyrics, LyricsLine, LyricsLoadResult, MixEndReason,
+        MixLayer, MixTrack, PlayerSponsorBlockState, SEARCH_PREFIXES, SetSponsorBlockSegments,
+        SponsorBlockSegment, UpdateMix, UpdateSponsorBlock,
+    };
+}
 
 mod client;
 mod hub;

@@ -40,6 +40,38 @@ opt_struct!(ChannelMix {
 });
 opt_struct!(LowPass { smoothing });
 
+// NodeLink-exclusive filters (also accepted by some Lavalink DSP plugins).
+opt_struct!(Echo {
+    delay,
+    feedback,
+    mix
+});
+opt_struct!(Chorus {
+    rate,
+    depth,
+    delay,
+    mix,
+    feedback
+});
+opt_struct!(Compressor {
+    threshold,
+    ratio,
+    attack,
+    release,
+    gain
+});
+opt_struct!(HighPass { smoothing });
+opt_struct!(Phaser {
+    stages,
+    rate,
+    depth,
+    feedback,
+    mix,
+    min_frequency,
+    max_frequency
+});
+opt_struct!(Spatial { depth, rate });
+
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct EqBand {
     pub band: u8,
@@ -69,6 +101,18 @@ pub struct Filters {
     pub channel_mix: Option<ChannelMix>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub low_pass: Option<LowPass>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub echo: Option<Echo>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chorus: Option<Chorus>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compressor: Option<Compressor>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub high_pass: Option<HighPass>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub phaser: Option<Phaser>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spatial: Option<Spatial>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plugin_filters: Option<Map<String, Value>>,
 }

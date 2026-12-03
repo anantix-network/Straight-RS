@@ -177,6 +177,20 @@ impl LavalinkClient {
         self.any_node()?.rest().decode_tracks(encoded).await
     }
 
+    /// `GET /v4/loadlyrics` on any ready node (NodeLink).
+    pub async fn load_lyrics(
+        &self,
+        encoded: &str,
+        lang: Option<&str>,
+    ) -> Result<crate::model::LyricsLoadResult> {
+        self.any_node()?.rest().load_lyrics(encoded, lang).await
+    }
+
+    /// `GET /v4/loadchapters` on any ready node (NodeLink).
+    pub async fn load_chapters(&self, encoded: &str) -> Result<Vec<crate::model::Chapter>> {
+        self.any_node()?.rest().load_chapters(encoded).await
+    }
+
     /// Stops the client: closes every node connection, cancels pending
     /// failover/restore work, and makes every `Player` handle (and further
     /// calls on this client) fail with `Error::Closed`. Nodes report

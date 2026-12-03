@@ -194,6 +194,7 @@ fn info_and_routeplanner_parse() {
     let i: Info = serde_json::from_value(info).unwrap();
     assert_eq!(i.version.major, 4);
     assert_eq!(i.plugins[0].name, "p");
+    assert!(!i.is_nodelink());
     let rp: RoutePlannerStatus =
         serde_json::from_value(json!({"class":null,"details":null})).unwrap();
     assert!(rp.class.is_none());
@@ -201,6 +202,99 @@ fn info_and_routeplanner_parse() {
       "ipBlock":{"type":"Inet6Address","size":"1"},"failingAddresses":[{"failingAddress":"a","failingTimestamp":1,"failingTime":"t"}],
       "rotateIndex":"0","ipIndex":"0","currentAddress":"a","blockIndex":"0","currentAddressIndex":"0"}})).unwrap();
     assert_eq!(rp.details.unwrap().failing_addresses.len(), 1);
+}
+
+#[test]
+fn nodelink_info_without_jvm_parses() {
+    let info = json!({
+        "version":{"semver":"3.3.0","major":3,"minor":3,"patch":0,"preRelease":null,"build":null},
+        "node":"v22.12.0","isNodelink":true,
+        "sourceManagers":["youtube","spotify"],
+        "filters":["equalizer","echo"]
+    });
+    let i: Info = serde_json::from_value(info).unwrap();
+    assert!(i.is_nodelink());
+    assert_eq!(i.node.as_deref(), Some("v22.12.0"));
+    assert!(i.jvm.is_none());
+    assert!(i.lavaplayer.is_none());
+    assert!(i.plugins.is_empty());
+}
+
+#[test]
+fn nodelink_stats_accept_nodelink_load_alias() {
+    let s: Stats = serde_json::from_value(json!({
+        "players":1,"playingPlayers":0,"uptime":9,
+        "memory":{"free":1,"used":2,"allocated":3,"reservable":4},
+        "cpu":{"cores":2,"systemLoad":0.1,"nodelinkLoad":0.2},
+        "detailedStats":{"api":{"requests":{}}}
+    }))
+    .unwrap();
+    assert!((s.cpu.lavalink_load - 0.2).abs() < f64::EPSILON);
+}
+
+#[test]
+fn nodelink_filters_and_update_track_extras() {
+    let f: Filters = serde_json::from_value(json!({
+        "echo":{"delay":500.0,"feedback":0.3,"mix":0.5},
+        "chorus":{"rate":1.5,"depth":0.5,"delay":25.0},
+        "compressor":{"threshold":-20.0,"ratio":4.0},
+        "highPass":{"smoothing":20.0},
+        "phaser":{"stages":6.0,"rate":0.5},
+        "spatial":{"depth":0.8,"rate":0.3}
+    }))
+    .unwrap();
+    assert_eq!(f.echo.unwrap().delay, Some(500.0));
+    assert_eq!(f.spatial.unwrap().depth, Some(0.8));
+
+    let u = UpdateTrack {
+        encoded: Some(Some("QAAA".into())),
+        audio_track_id: Some("pt-br".into()),
+        ..Default::default()
+    };
+    assert_eq!(
+        serde_json::to_value(&u).unwrap(),
+        json!({"encoded":"QAAA","audioTrackId":"pt-br"})
+    );
+}
+
+#[test]
+fn nodelink_lyrics_chapters_mix_sponsorblock_parse() {
+    let lyrics: LyricsLoadResult = serde_json::from_value(json!({
+        "loadType":"lyrics",
+        "data":{"synced":true,"lang":"en","source":"youtube","lines":[
+            {"text":"hello","time":0.0,"duration":1000.0}
+        ]}
+    }))
+    .unwrap();
+    match lyrics {
+        LyricsLoadResult::Lyrics(l) => {
+            assert!(l.synced);
+            assert_eq!(l.lines[0].text, "hello");
+        }
+        other => panic!("{other:?}"),
+    }
+
+    let chapters: Vec<Chapter> = serde_json::from_value(json!([
+        {"title":"Intro","startTime":0,"endTime":1000,"duration":1000,
+         "thumbnails":[{"url":"https://x","width":10,"height":10}]}
+    ]))
+    .unwrap();
+    assert_eq!(chapters[0].title, "Intro");
+
+    let mut layer_json = json!({"mixId":"abc","volume":0.9});
+    layer_json["track"] = serde_json::from_str(TRACK).unwrap();
+    let layer: MixLayer = serde_json::from_value(layer_json).unwrap();
+    assert_eq!(layer.mix_id, "abc");
+
+    let sb: PlayerSponsorBlockState = serde_json::from_value(json!({
+        "enabled":true,"categories":["sponsor"],"actionTypes":["skip"],
+        "segments":[{"uuid":"u","start":1.0,"end":2.0,"category":"sponsor","actionType":"skip",
+            "votes":1,"locked":false,"videoDuration":10.0,"description":""}],
+        "lastSkippedUuid":null,"skipMarginMs":150
+    }))
+    .unwrap();
+    assert!(sb.enabled);
+    assert_eq!(sb.segments[0].uuid, "u");
 }
 
 const EV_TRACK: &str = TRACK;
@@ -260,6 +354,32 @@ fn ws_known_messages() {
     assert!(matches!(
         WsMessage::parse(&start).unwrap(),
         WsMessage::Event(Event::TrackStart { .. })
+    ));
+    let mix_start = format!(
+        r#"{{"op":"event","type":"MixStartedEvent","guildId":"1","mixId":"m1","volume":0.8,"track":{EV_TRACK}}}"#
+    );
+    assert!(matches!(
+        WsMessage::parse(&mix_start).unwrap(),
+        WsMessage::Event(Event::MixStarted { mix_id, .. }) if mix_id == "m1"
+    ));
+    let mix_end =
+        r#"{"op":"event","type":"MixEndedEvent","guildId":"1","mixId":"m1","reason":"FINISHED"}"#;
+    assert!(matches!(
+        WsMessage::parse(mix_end).unwrap(),
+        WsMessage::Event(Event::MixEnded {
+            reason: MixEndReason::Finished,
+            ..
+        })
+    ));
+    let sb_loaded = r#"{"op":"event","type":"SponsorBlockSegmentsLoadedEvent","guildId":"1","segments":[{"uuid":"u","start":1.0,"end":2.0,"category":"sponsor","actionType":"skip","votes":0,"locked":false,"videoDuration":10.0,"description":""}]}"#;
+    assert!(matches!(
+        WsMessage::parse(sb_loaded).unwrap(),
+        WsMessage::Event(Event::SponsorBlockSegmentsLoaded { .. })
+    ));
+    let sb_skip = r#"{"op":"event","type":"SponsorBlockSegmentSkippedEvent","guildId":"1","segment":{"uuid":"u","start":1.0,"end":2.0,"category":"sponsor","actionType":"skip","votes":0,"locked":false,"videoDuration":10.0,"description":""}}"#;
+    assert!(matches!(
+        WsMessage::parse(sb_skip).unwrap(),
+        WsMessage::Event(Event::SponsorBlockSegmentSkipped { .. })
     ));
 }
 
