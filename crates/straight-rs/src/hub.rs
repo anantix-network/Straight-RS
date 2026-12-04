@@ -1,4 +1,5 @@
 use crate::balancer::{NodeView, Strategy, pick};
+use crate::metrics::ClientMetrics;
 use crate::node::Node;
 use crate::state::{PlayerInner, lock};
 use crate::{Error, Event, Result, TrackEndReason, VoiceGateway};
@@ -49,6 +50,7 @@ pub(crate) struct Hub {
     closed: AtomicBool,
     /// Flips to `true` on close; background tasks select on it.
     shutdown: watch::Sender<bool>,
+    pub(crate) metrics: Arc<ClientMetrics>,
 }
 
 impl Hub {
@@ -59,6 +61,7 @@ impl Hub {
         events: broadcast::Sender<Event>,
         strategy: Strategy,
         gateway: Option<Arc<dyn VoiceGateway>>,
+        metrics: Arc<ClientMetrics>,
     ) -> Self {
         Self {
             user_id,
@@ -73,6 +76,7 @@ impl Hub {
             gateway,
             closed: AtomicBool::new(false),
             shutdown: watch::channel(false).0,
+            metrics,
         }
     }
 
@@ -182,6 +186,7 @@ impl Hub {
         p.orphaned.store(false, Ordering::Release);
         if let Some(from) = from.filter(|f| *f != node.index) {
             self.mark_stale(from, p.guild);
+            self.metrics.failover_migration();
             self.emit(Event::PlayerMigrated {
                 guild: p.guild,
                 from,
@@ -195,6 +200,7 @@ impl Hub {
         if self.is_closed() {
             return;
         }
+        self.metrics.node_ready();
         self.emit(Event::NodeConnected { node: node.index });
         self.ready.notify_waiters();
         let hub = self.clone();
@@ -216,6 +222,7 @@ impl Hub {
         if self.is_closed() {
             return;
         }
+        self.metrics.node_down();
         self.emit(Event::NodeDisconnected { node: node.index });
         let hub = self.clone();
         let node = node.clone();
@@ -378,6 +385,7 @@ impl Hub {
                 Ok(Restored::Skipped) => {}
                 Ok(Restored::Moved { .. }) => {
                     self.mark_stale(idx, p.guild);
+                    self.metrics.failover_migration();
                     self.emit(Event::PlayerMigrated {
                         guild: p.guild,
                         from: idx,
@@ -403,6 +411,7 @@ impl Hub {
                 Ok(Restored::Moved { from }) => {
                     if let Some(from) = from.filter(|f| *f != node.index) {
                         self.mark_stale(from, p.guild);
+                        self.metrics.failover_migration();
                         self.emit(Event::PlayerMigrated {
                             guild: p.guild,
                             from,
@@ -505,8 +514,16 @@ mod tests {
     use straight_rs_model::{ChannelId, VoiceState};
 
     fn hub() -> Arc<Hub> {
+        let metrics = Arc::new(crate::metrics::ClientMetrics::default());
         let nodes = (0..2)
-            .map(|i| Node::new(i, NodeConfig::new("127.0.0.1:1", "pw"), "test"))
+            .map(|i| {
+                Node::new(
+                    i,
+                    NodeConfig::new("127.0.0.1:1", "pw"),
+                    "test",
+                    metrics.clone(),
+                )
+            })
             .collect();
         Arc::new(Hub::new(
             UserId(1),
@@ -515,6 +532,7 @@ mod tests {
             broadcast::channel(16).0,
             Strategy::default(),
             None,
+            metrics,
         ))
     }
 

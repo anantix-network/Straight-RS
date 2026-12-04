@@ -1,6 +1,7 @@
 use crate::backoff::Backoff;
 use crate::balancer::penalty;
 use crate::hub::Hub;
+use crate::metrics::ClientMetrics;
 use crate::rest::RestClient;
 use crate::{Error, Event, NodeConfig, Result};
 use arc_swap::ArcSwapOption;
@@ -46,10 +47,15 @@ fn header(v: &str) -> Result<HeaderValue> {
 }
 
 impl Node {
-    pub(crate) fn new(index: usize, cfg: NodeConfig, client_name: &str) -> Arc<Self> {
+    pub(crate) fn new(
+        index: usize,
+        cfg: NodeConfig,
+        client_name: &str,
+        metrics: Arc<ClientMetrics>,
+    ) -> Arc<Self> {
         Arc::new(Self {
             index,
-            rest: RestClient::new(&cfg, client_name),
+            rest: RestClient::new(&cfg, client_name, metrics),
             cfg,
             session_id: ArcSwapOption::empty(),
             status: AtomicU8::new(NodeStatus::Connecting as u8),
@@ -125,7 +131,17 @@ impl Node {
     /// `isNodelink`. Discord closes voice without DAVE with code 4017
     /// (see [`Event::is_dave_required`]). Fetches `/v4/info` once and caches it.
     pub async fn supports_dave(&self) -> Result<bool> {
-        Ok(dave_supported(self.info().await?))
+        Ok(self.info().await?.supports_dave())
+    }
+
+    /// Feature flags from cached `/v4/info` (fetched once).
+    pub async fn capabilities(&self) -> Result<straight_rs_model::NodeCapabilities<'_>> {
+        Ok(self.info().await?.capabilities())
+    }
+
+    /// NodeLink `GET /v4/connection` metrics.
+    pub async fn connection(&self) -> Result<straight_rs_model::ConnectionStatus> {
+        self.rest.connection().await
     }
 
     pub async fn route_planner_status(&self) -> Result<RoutePlannerStatus> {
@@ -170,6 +186,7 @@ impl Node {
                 Ok(()) => tracing::info!(node = self.index, "lavalink socket closed"),
                 Err(e) => tracing::warn!(node = self.index, error = %e, "lavalink socket error"),
             }
+            hub.metrics.reconnect();
             let delay = backoff.next_delay(rand::random::<f64>());
             tokio::select! {
                 _ = tokio::time::sleep(delay) => {}
@@ -298,9 +315,4 @@ impl Node {
             .await;
         });
     }
-}
-
-/// DAVE needs Lavalink 4.2.0+ or any NodeLink build (`isNodelink: true`).
-fn dave_supported(info: &Info) -> bool {
-    info.is_nodelink() || (info.version.major, info.version.minor) >= (4, 2)
 }

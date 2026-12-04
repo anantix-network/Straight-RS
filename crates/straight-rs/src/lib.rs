@@ -12,7 +12,7 @@ pub use error::{Error, Result};
 pub use rest::RestClient;
 pub use straight_rs_model as model;
 pub use straight_rs_model::{
-    ChannelId, Exception, Filters, GuildId, Info, LoadResult, Severity, Stats, Track,
+    ChannelId, Exception, Fading, Filters, GuildId, Info, LoadResult, Severity, Stats, Track,
     TrackEndReason, TrackInfo, UpdatePlayer, UpdateTrack, UserId, VoiceState,
 };
 
@@ -33,17 +33,31 @@ pub use voice_receive::{
 /// NodeLink helpers (search prefixes and related constants).
 pub mod nodelink {
     pub use straight_rs_model::{
-        AddMix, Chapter, ChapterThumbnail, Lyrics, LyricsLine, LyricsLoadResult, MixEndReason,
-        MixLayer, MixTrack, PlayerSponsorBlockState, SEARCH_PREFIXES, SetSponsorBlockSegments,
-        SponsorBlockSegment, UpdateMix, UpdateSponsorBlock,
+        AddMix, Chapter, ChapterThumbnail, ConnectionMetrics, ConnectionSpeed, ConnectionStatus,
+        FadeCurve, FadeSetting, Fading, Lyrics, LyricsLine, LyricsLoadResult, MeaningData,
+        MeaningLoadResult, MixEndReason, MixLayer, MixTrack, PlayerSponsorBlockState,
+        SEARCH_PREFIXES, SetSponsorBlockSegments, SponsorBlockSegment, TrackStream,
+        TrackStreamFormat, UpdateMix, UpdateSponsorBlock,
+    };
+}
+
+/// LavaSrc / LavaLyrics / Lavalink SponsorBlock plugin helpers.
+pub mod lavasrc {
+    pub use straight_rs_model::{
+        LAVASRC_SEARCH_PREFIXES as SEARCH_PREFIXES, PluginChapter, PluginLyrics, PluginLyricsLine,
+        PluginSponsorSegment,
     };
 }
 
 mod client;
 mod hub;
+pub mod metrics;
 mod node;
 
 pub use client::{ClientBuilder, LavalinkClient, MAX_EVENT_CAPACITY};
+#[cfg(feature = "prometheus")]
+pub use metrics::update_prometheus;
+pub use metrics::{ClientMetrics, MetricsSnapshot};
 pub use node::{Node, NodeStatus};
 
 mod player;

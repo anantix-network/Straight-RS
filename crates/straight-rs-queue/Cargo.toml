@@ -1,0 +1,20 @@
+[package]
+name = "straight-rs-queue"
+description = "Per-guild playback queue for Straight-RS"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+straight-rs.workspace = true
+straight-rs-model.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["sync", "rt", "macros"] }
+tracing.workspace = true
+
+[dev-dependencies]
+axum = { version = "0.8", features = ["ws"] }
+serde_json = { workspace = true }
+tokio = { workspace = true, features = ["rt-multi-thread", "time", "macros"] }

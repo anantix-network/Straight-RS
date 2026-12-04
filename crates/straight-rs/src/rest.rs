@@ -1,3 +1,4 @@
+use crate::metrics::ClientMetrics;
 use crate::{Error, NodeConfig, Result};
 use bytes::Bytes;
 use http_body_util::{BodyExt, Full};
@@ -7,11 +8,13 @@ use hyper_util::client::legacy::connect::HttpConnector;
 use hyper_util::rt::TokioExecutor;
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
 use serde::de::DeserializeOwned;
+use std::sync::Arc;
 use std::time::Duration;
 use straight_rs_model::{
-    AddMix, Chapter, GuildId, Info, LoadResult, LyricsLoadResult, MixLayer, Player,
-    PlayerSponsorBlockState, RestError, RoutePlannerStatus, Session, SessionUpdate,
-    SetSponsorBlockSegments, Stats, Track, UpdateMix, UpdatePlayer, UpdateSponsorBlock,
+    AddMix, Chapter, ConnectionStatus, GuildId, Info, LoadResult, LyricsLoadResult,
+    MeaningLoadResult, MixLayer, Player, PlayerSponsorBlockState, PluginLyrics, RestError,
+    RoutePlannerStatus, Session, SessionUpdate, SetSponsorBlockSegments, Stats, Track, TrackStream,
+    UpdateMix, UpdatePlayer, UpdateSponsorBlock,
 };
 
 #[cfg(feature = "tls")]
@@ -35,6 +38,7 @@ pub struct RestClient {
     password: String,
     user_agent: String,
     timeout: Duration,
+    metrics: Arc<ClientMetrics>,
 }
 
 fn enc(s: &str) -> String {
@@ -42,7 +46,7 @@ fn enc(s: &str) -> String {
 }
 
 impl RestClient {
-    pub fn new(cfg: &NodeConfig, client_name: &str) -> Self {
+    pub fn new(cfg: &NodeConfig, client_name: &str, metrics: Arc<ClientMetrics>) -> Self {
         #[allow(unused_mut)]
         let mut http = HttpConnector::new();
         http.set_nodelay(true);
@@ -67,6 +71,7 @@ impl RestClient {
             password: cfg.password.clone(),
             user_agent: client_name.to_owned(),
             timeout: cfg.request_timeout,
+            metrics,
         }
     }
 
@@ -99,11 +104,11 @@ impl RestClient {
             .map_err(|_| Error::Timeout)?
     }
 
-    fn check(status: StatusCode, path: &str, body: &[u8]) -> Result<()> {
+    fn check(&self, status: StatusCode, path: &str, body: &[u8]) -> Result<()> {
         if status.is_success() {
             return Ok(());
         }
-        Err(match serde_json::from_slice::<RestError>(body) {
+        let err = match serde_json::from_slice::<RestError>(body) {
             Ok(e) => Error::Lavalink {
                 status: if e.status == 0 {
                     status.as_u16()
@@ -120,7 +125,11 @@ impl RestClient {
                 message: String::from_utf8_lossy(body).chars().take(200).collect(),
                 path: path.to_owned(),
             },
-        })
+        };
+        if let Error::Lavalink { status, .. } = &err {
+            self.metrics.rest_error(*status);
+        }
+        Err(err)
     }
 
     /// Idempotent GET with retries on transient failures.
@@ -139,7 +148,7 @@ impl RestClient {
                 continue;
             }
             let (status, body) = res?;
-            Self::check(status, path, &body)?;
+            self.check(status, path, &body)?;
             return Ok(body);
         }
     }
@@ -150,7 +159,7 @@ impl RestClient {
 
     async fn write(&self, method: Method, path: &str, body: Option<Vec<u8>>) -> Result<Bytes> {
         let (status, bytes) = self.send(method, path, body).await?;
-        Self::check(status, path, &bytes)?;
+        self.check(status, path, &bytes)?;
         Ok(bytes)
     }
 
@@ -366,5 +375,127 @@ impl RestClient {
             guild
         );
         self.write(Method::DELETE, &path, None).await.map(|_| ())
+    }
+
+    /// LavaLyrics: lyrics for the player's current track.
+    pub async fn current_track_lyrics(
+        &self,
+        session: &str,
+        guild: GuildId,
+    ) -> Result<PluginLyrics> {
+        self.get_json(&format!(
+            "/v4/sessions/{}/players/{}/track/lyrics",
+            enc(session),
+            guild
+        ))
+        .await
+    }
+
+    /// LavaLyrics: lyrics for an encoded track.
+    pub async fn lyrics_for_encoded(&self, encoded: &str) -> Result<PluginLyrics> {
+        self.get_json(&format!("/v4/lyrics?track={}", enc(encoded)))
+            .await
+    }
+
+    /// LavaLyrics: subscribe to timed lyric line events for a player.
+    pub async fn subscribe_lyrics(&self, session: &str, guild: GuildId) -> Result<()> {
+        let path = format!(
+            "/v4/sessions/{}/players/{}/lyrics/subscribe",
+            enc(session),
+            guild
+        );
+        self.write(Method::POST, &path, None).await.map(|_| ())
+    }
+
+    /// LavaLyrics: unsubscribe from lyric line events.
+    pub async fn unsubscribe_lyrics(&self, session: &str, guild: GuildId) -> Result<()> {
+        let path = format!(
+            "/v4/sessions/{}/players/{}/lyrics/subscribe",
+            enc(session),
+            guild
+        );
+        self.write(Method::DELETE, &path, None).await.map(|_| ())
+    }
+
+    /// Lavalink SponsorBlock plugin: get skip categories.
+    pub async fn get_sponsorblock_categories(
+        &self,
+        session: &str,
+        guild: GuildId,
+    ) -> Result<Vec<String>> {
+        self.get_json(&format!(
+            "/v4/sessions/{}/players/{}/sponsorblock/categories",
+            enc(session),
+            guild
+        ))
+        .await
+    }
+
+    /// Lavalink SponsorBlock plugin: set skip categories.
+    pub async fn set_sponsorblock_categories(
+        &self,
+        session: &str,
+        guild: GuildId,
+        categories: &[String],
+    ) -> Result<()> {
+        let path = format!(
+            "/v4/sessions/{}/players/{}/sponsorblock/categories",
+            enc(session),
+            guild
+        );
+        self.write(Method::PUT, &path, Some(serde_json::to_vec(categories)?))
+            .await
+            .map(|_| ())
+    }
+
+    /// Lavalink SponsorBlock plugin: clear skip categories.
+    pub async fn clear_sponsorblock_categories(&self, session: &str, guild: GuildId) -> Result<()> {
+        let path = format!(
+            "/v4/sessions/{}/players/{}/sponsorblock/categories",
+            enc(session),
+            guild
+        );
+        self.write(Method::DELETE, &path, None).await.map(|_| ())
+    }
+
+    /// NodeLink `GET /v4/connection`.
+    pub async fn connection(&self) -> Result<ConnectionStatus> {
+        self.get_json("/v4/connection").await
+    }
+
+    /// NodeLink `GET /v4/meaning`.
+    pub async fn meaning(&self, encoded: &str, lang: Option<&str>) -> Result<MeaningLoadResult> {
+        let mut path = format!("/v4/meaning?encodedTrack={}", enc(encoded));
+        if let Some(lang) = lang {
+            path.push_str("&lang=");
+            path.push_str(&enc(lang));
+        }
+        self.get_json(&path).await
+    }
+
+    /// NodeLink `GET /v4/trackstream` (JSON URL + formats).
+    pub async fn trackstream(&self, encoded: &str, itag: Option<u32>) -> Result<TrackStream> {
+        let mut path = format!("/v4/trackstream?encodedTrack={}", enc(encoded));
+        if let Some(itag) = itag {
+            path.push_str(&format!("&itag={itag}"));
+        }
+        self.get_json(&path).await
+    }
+
+    /// NodeLink `GET /v4/loadstream` — raw stream bytes.
+    pub async fn loadstream(
+        &self,
+        encoded: &str,
+        position_ms: Option<u64>,
+        volume: Option<u16>,
+    ) -> Result<Bytes> {
+        let mut path = format!("/v4/loadstream?encodedTrack={}", enc(encoded));
+        if let Some(pos) = position_ms {
+            path.push_str(&format!("&position={pos}"));
+        }
+        if let Some(vol) = volume {
+            path.push_str(&format!("&volume={vol}"));
+        }
+        self.get(&path).await
     }
 }

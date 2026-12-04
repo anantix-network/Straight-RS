@@ -4,14 +4,16 @@ use crate::{
 };
 use axum::{
     Json, Router,
-    extract::{Path, State},
+    extract::{Path, Query, State},
     http::StatusCode,
     response::IntoResponse,
-    routing::{get, post},
+    routing::{get, patch, post},
 };
 use serde::{Deserialize, Serialize};
 use std::{sync::Arc, time::Duration};
 use straight_rs::{GuildId, LavalinkClient, LoadResult};
+#[cfg(feature = "queue")]
+use straight_rs_queue::QueueManager;
 
 #[derive(Clone)]
 pub struct WorkerApiState {
@@ -22,6 +24,8 @@ pub struct WorkerApiState {
     pub plugins: Arc<dyn Fn() -> Vec<crate::plugin::PluginHealth> + Send + Sync>,
     pub body_limit: usize,
     pub deadline: Duration,
+    #[cfg(feature = "queue")]
+    pub queues: QueueManager,
 }
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -391,7 +395,8 @@ fn play_error(error: straight_rs::Error) -> (StatusCode, &'static str, &'static 
 }
 pub fn router(state: Arc<WorkerApiState>, auth_state: AuthState) -> Router {
     let limit = state.body_limit;
-    let r = Router::new()
+    #[allow(unused_mut)] // mutated when `queue` feature is enabled
+    let mut r = Router::new()
         .route("/healthz", get(health))
         .route("/readyz", get(ready))
         .route("/v1/guilds/{guild_id}/player", get(get_player))
@@ -403,11 +408,585 @@ pub fn router(state: Arc<WorkerApiState>, auth_state: AuthState) -> Router {
         .route("/v1/guilds/{guild_id}/volume", post(volume))
         .route("/v1/guilds/{guild_id}/stop", post(stop))
         .route("/v1/guilds/{guild_id}/leave", post(leave))
+        .route("/v1/guilds/{guild_id}/lyrics", get(lyrics))
+        .route("/v1/guilds/{guild_id}/chapters", get(chapters))
+        .route("/v1/guilds/{guild_id}/mix", post(add_mix).get(list_mixes))
+        .route(
+            "/v1/guilds/{guild_id}/mix/{mix_id}",
+            patch(patch_mix).delete(delete_mix),
+        )
+        .route(
+            "/v1/guilds/{guild_id}/sponsorblock",
+            get(get_sponsorblock)
+                .patch(patch_sponsorblock)
+                .post(post_sponsorblock)
+                .delete(delete_sponsorblock),
+        );
+    #[cfg(feature = "queue")]
+    {
+        r = r
+            .route(
+                "/v1/guilds/{guild_id}/queue",
+                get(queue_list).post(queue_enqueue).delete(queue_clear),
+            )
+            .route("/v1/guilds/{guild_id}/queue/skip", post(queue_skip));
+    }
+    let r = r
         .with_state(state.clone())
         .layer(axum::extract::DefaultBodyLimit::max(limit))
         .layer(axum::middleware::from_fn_with_state(state, deadline_layer));
     auth::secure(r, auth_state)
 }
+
+#[derive(Deserialize)]
+struct LyricsQuery {
+    #[serde(default)]
+    encoded: Option<String>,
+    #[serde(default)]
+    lang: Option<String>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct LyricsView {
+    synced: bool,
+    lang: Option<String>,
+    source: String,
+    lines: Vec<LyricsLineView>,
+    text: Option<String>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct LyricsLineView {
+    text: String,
+    time: Option<f64>,
+    duration: Option<f64>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ChapterView {
+    title: String,
+    start_time: u64,
+    end_time: Option<u64>,
+    duration: Option<u64>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct MixView {
+    mix_id: String,
+    volume: f64,
+    track: TrackView,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AddMixBody {
+    encoded: String,
+    #[serde(default)]
+    volume: Option<f64>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PatchMixBody {
+    volume: f64,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SponsorBlockBody {
+    #[serde(default)]
+    enabled: Option<bool>,
+    #[serde(default)]
+    categories: Option<Vec<String>>,
+    #[serde(default)]
+    action_types: Option<Vec<String>>,
+    #[serde(default)]
+    skip_margin_ms: Option<u64>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SponsorBlockView {
+    enabled: bool,
+    categories: Vec<String>,
+    action_types: Vec<String>,
+    skip_margin_ms: u64,
+    segment_count: usize,
+}
+
+fn gateway_err(e: straight_rs::Error) -> axum::response::Response {
+    match e {
+        straight_rs::Error::NoNode => not_ready(),
+        _ => err(
+            StatusCode::BAD_GATEWAY,
+            "operation_failed",
+            "Playback operation failed.",
+        ),
+    }
+}
+
+async fn lyrics(
+    State(s): State<Arc<WorkerApiState>>,
+    Path(id): Path<String>,
+    Query(q): Query<LyricsQuery>,
+) -> axum::response::Response {
+    let Some(g) = parse::<u64>(&id).map(GuildId) else {
+        return invalid();
+    };
+    let encoded = match q.encoded.filter(|e| !e.is_empty()) {
+        Some(e) => e,
+        None => {
+            let Some(p) = s.client.get_player(g) else {
+                return no_player();
+            };
+            match p.snapshot().track.as_ref() {
+                Some(t) => t.encoded.to_string(),
+                None => {
+                    return err(
+                        StatusCode::NOT_FOUND,
+                        "not_found",
+                        "No current track for lyrics.",
+                    );
+                }
+            }
+        }
+    };
+    let c = s.client.clone();
+    let lang = q.lang;
+    match tokio::time::timeout(s.deadline, c.load_lyrics(&encoded, lang.as_deref())).await {
+        Err(_) => err(
+            StatusCode::GATEWAY_TIMEOUT,
+            "deadline",
+            "Operation deadline elapsed.",
+        ),
+        Ok(Err(e)) => gateway_err(e),
+        Ok(Ok(straight_rs::model::LyricsLoadResult::Lyrics(l))) => Json(LyricsView {
+            synced: l.synced,
+            lang: l.lang,
+            source: l.source,
+            lines: l
+                .lines
+                .into_iter()
+                .map(|line| LyricsLineView {
+                    text: line.text,
+                    time: line.time,
+                    duration: line.duration,
+                })
+                .collect(),
+            text: l.text,
+        })
+        .into_response(),
+        Ok(Ok(straight_rs::model::LyricsLoadResult::Empty(_))) => {
+            err(StatusCode::NOT_FOUND, "not_found", "No lyrics found.")
+        }
+        Ok(Ok(straight_rs::model::LyricsLoadResult::Error(_))) => err(
+            StatusCode::BAD_GATEWAY,
+            "lyrics_failed",
+            "Lyrics request failed.",
+        ),
+    }
+}
+
+async fn chapters(
+    State(s): State<Arc<WorkerApiState>>,
+    Path(id): Path<String>,
+    Query(q): Query<LyricsQuery>,
+) -> axum::response::Response {
+    let Some(g) = parse::<u64>(&id).map(GuildId) else {
+        return invalid();
+    };
+    let encoded = match q.encoded.filter(|e| !e.is_empty()) {
+        Some(e) => e,
+        None => {
+            let Some(p) = s.client.get_player(g) else {
+                return no_player();
+            };
+            match p.snapshot().track.as_ref() {
+                Some(t) => t.encoded.to_string(),
+                None => {
+                    return err(
+                        StatusCode::NOT_FOUND,
+                        "not_found",
+                        "No current track for chapters.",
+                    );
+                }
+            }
+        }
+    };
+    let c = s.client.clone();
+    match tokio::time::timeout(s.deadline, c.load_chapters(&encoded)).await {
+        Err(_) => err(
+            StatusCode::GATEWAY_TIMEOUT,
+            "deadline",
+            "Operation deadline elapsed.",
+        ),
+        Ok(Err(e)) => gateway_err(e),
+        Ok(Ok(chapters)) => Json(
+            chapters
+                .into_iter()
+                .map(|ch| ChapterView {
+                    title: ch.title,
+                    start_time: ch.start_time,
+                    end_time: ch.end_time,
+                    duration: ch.duration,
+                })
+                .collect::<Vec<_>>(),
+        )
+        .into_response(),
+    }
+}
+
+async fn add_mix(
+    State(s): State<Arc<WorkerApiState>>,
+    Path(id): Path<String>,
+    Json(b): Json<AddMixBody>,
+) -> axum::response::Response {
+    let Some(g) = parse::<u64>(&id).map(GuildId) else {
+        return invalid();
+    };
+    if b.encoded.trim().is_empty() {
+        return invalid();
+    }
+    let Some(p) = s.client.get_player(g) else {
+        return no_player();
+    };
+    match tokio::time::timeout(s.deadline, p.add_mix(b.encoded.as_str(), b.volume)).await {
+        Err(_) => err(
+            StatusCode::GATEWAY_TIMEOUT,
+            "deadline",
+            "Operation deadline elapsed.",
+        ),
+        Ok(Err(e)) => gateway_err(e),
+        Ok(Ok(layer)) => Json(MixView {
+            mix_id: layer.mix_id,
+            volume: layer.volume,
+            track: TrackView {
+                identifier: layer.track.info.identifier,
+                title: layer.track.info.title,
+                author: layer.track.info.author,
+                length_ms: layer.track.info.length,
+                is_stream: layer.track.info.is_stream,
+                uri: layer.track.info.uri,
+                source_name: layer.track.info.source_name,
+            },
+        })
+        .into_response(),
+    }
+}
+
+async fn list_mixes(
+    State(s): State<Arc<WorkerApiState>>,
+    Path(id): Path<String>,
+) -> axum::response::Response {
+    let Some(g) = parse::<u64>(&id).map(GuildId) else {
+        return invalid();
+    };
+    let Some(p) = s.client.get_player(g) else {
+        return no_player();
+    };
+    match tokio::time::timeout(s.deadline, p.mixes()).await {
+        Err(_) => err(
+            StatusCode::GATEWAY_TIMEOUT,
+            "deadline",
+            "Operation deadline elapsed.",
+        ),
+        Ok(Err(e)) => gateway_err(e),
+        Ok(Ok(layers)) => Json(
+            layers
+                .into_iter()
+                .map(|layer| MixView {
+                    mix_id: layer.mix_id,
+                    volume: layer.volume,
+                    track: TrackView {
+                        identifier: layer.track.info.identifier,
+                        title: layer.track.info.title,
+                        author: layer.track.info.author,
+                        length_ms: layer.track.info.length,
+                        is_stream: layer.track.info.is_stream,
+                        uri: layer.track.info.uri,
+                        source_name: layer.track.info.source_name,
+                    },
+                })
+                .collect::<Vec<_>>(),
+        )
+        .into_response(),
+    }
+}
+
+async fn patch_mix(
+    State(s): State<Arc<WorkerApiState>>,
+    Path((id, mix_id)): Path<(String, String)>,
+    Json(b): Json<PatchMixBody>,
+) -> axum::response::Response {
+    let Some(g) = parse::<u64>(&id).map(GuildId) else {
+        return invalid();
+    };
+    let Some(p) = s.client.get_player(g) else {
+        return no_player();
+    };
+    match tokio::time::timeout(s.deadline, p.set_mix_volume(&mix_id, b.volume)).await {
+        Err(_) => err(
+            StatusCode::GATEWAY_TIMEOUT,
+            "deadline",
+            "Operation deadline elapsed.",
+        ),
+        Ok(Err(e)) => gateway_err(e),
+        Ok(Ok(layer)) => Json(MixView {
+            mix_id: layer.mix_id,
+            volume: layer.volume,
+            track: TrackView {
+                identifier: layer.track.info.identifier,
+                title: layer.track.info.title,
+                author: layer.track.info.author,
+                length_ms: layer.track.info.length,
+                is_stream: layer.track.info.is_stream,
+                uri: layer.track.info.uri,
+                source_name: layer.track.info.source_name,
+            },
+        })
+        .into_response(),
+    }
+}
+
+async fn delete_mix(
+    State(s): State<Arc<WorkerApiState>>,
+    Path((id, mix_id)): Path<(String, String)>,
+) -> axum::response::Response {
+    let Some(g) = parse::<u64>(&id).map(GuildId) else {
+        return invalid();
+    };
+    let Some(p) = s.client.get_player(g) else {
+        return no_player();
+    };
+    act(s.clone(), async move { p.remove_mix(&mix_id).await }).await
+}
+
+fn sponsorblock_view(state: straight_rs::model::PlayerSponsorBlockState) -> SponsorBlockView {
+    SponsorBlockView {
+        enabled: state.enabled,
+        categories: state.categories,
+        action_types: state.action_types,
+        skip_margin_ms: state.skip_margin_ms,
+        segment_count: state.segments.len(),
+    }
+}
+
+async fn get_sponsorblock(
+    State(s): State<Arc<WorkerApiState>>,
+    Path(id): Path<String>,
+) -> axum::response::Response {
+    let Some(g) = parse::<u64>(&id).map(GuildId) else {
+        return invalid();
+    };
+    let Some(p) = s.client.get_player(g) else {
+        return no_player();
+    };
+    match tokio::time::timeout(s.deadline, p.sponsorblock()).await {
+        Err(_) => err(
+            StatusCode::GATEWAY_TIMEOUT,
+            "deadline",
+            "Operation deadline elapsed.",
+        ),
+        Ok(Err(e)) => gateway_err(e),
+        Ok(Ok(st)) => Json(sponsorblock_view(st)).into_response(),
+    }
+}
+
+async fn patch_sponsorblock(
+    State(s): State<Arc<WorkerApiState>>,
+    Path(id): Path<String>,
+    Json(b): Json<SponsorBlockBody>,
+) -> axum::response::Response {
+    let Some(g) = parse::<u64>(&id).map(GuildId) else {
+        return invalid();
+    };
+    let Some(p) = s.client.get_player(g) else {
+        return no_player();
+    };
+    let upd = straight_rs::model::UpdateSponsorBlock {
+        enabled: b.enabled,
+        categories: b.categories,
+        action_types: b.action_types,
+        skip_margin_ms: b.skip_margin_ms,
+    };
+    match tokio::time::timeout(s.deadline, p.update_sponsorblock(upd)).await {
+        Err(_) => err(
+            StatusCode::GATEWAY_TIMEOUT,
+            "deadline",
+            "Operation deadline elapsed.",
+        ),
+        Ok(Err(e)) => gateway_err(e),
+        Ok(Ok(st)) => Json(sponsorblock_view(st)).into_response(),
+    }
+}
+
+async fn post_sponsorblock(
+    State(s): State<Arc<WorkerApiState>>,
+    Path(id): Path<String>,
+    Json(b): Json<SponsorBlockBody>,
+) -> axum::response::Response {
+    // POST maps to the same update path for worker HTTP (sanitized categories).
+    patch_sponsorblock(State(s), Path(id), Json(b)).await
+}
+
+async fn delete_sponsorblock(
+    State(s): State<Arc<WorkerApiState>>,
+    Path(id): Path<String>,
+) -> axum::response::Response {
+    let Some(g) = parse::<u64>(&id).map(GuildId) else {
+        return invalid();
+    };
+    let Some(p) = s.client.get_player(g) else {
+        return no_player();
+    };
+    act(s.clone(), async move { p.clear_sponsorblock().await }).await
+}
+
+#[cfg(feature = "queue")]
+mod queue_routes {
+    use super::*;
+    use straight_rs::model::{Track, TrackInfo};
+    use straight_rs_queue::QueueError;
+
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    pub struct EnqueueBody {
+        encoded: String,
+        #[serde(default)]
+        title: Option<String>,
+        #[serde(default)]
+        author: Option<String>,
+        #[serde(default)]
+        length_ms: Option<u64>,
+        #[serde(default)]
+        source_name: Option<String>,
+    }
+
+    #[derive(Serialize)]
+    #[serde(rename_all = "camelCase")]
+    pub struct QueueTrackView {
+        encoded: String,
+        title: String,
+        author: String,
+        length_ms: u64,
+        source_name: String,
+    }
+
+    #[derive(Serialize)]
+    #[serde(rename_all = "camelCase")]
+    pub struct QueueView {
+        tracks: Vec<QueueTrackView>,
+        loop_mode: &'static str,
+    }
+
+    fn track_from_body(b: EnqueueBody) -> Track {
+        let title = b.title.unwrap_or_default();
+        Track {
+            encoded: b.encoded.into(),
+            info: TrackInfo {
+                identifier: title.clone(),
+                is_seekable: true,
+                author: b.author.unwrap_or_default(),
+                length: b.length_ms.unwrap_or(0),
+                is_stream: false,
+                position: 0,
+                title,
+                uri: None,
+                artwork_url: None,
+                isrc: None,
+                source_name: b.source_name.unwrap_or_else(|| "unknown".into()),
+            },
+            plugin_info: serde_json::json!({}),
+            user_data: serde_json::json!({}),
+        }
+    }
+
+    fn view_track(t: &Track) -> QueueTrackView {
+        QueueTrackView {
+            encoded: t.encoded.to_string(),
+            title: t.info.title.clone(),
+            author: t.info.author.clone(),
+            length_ms: t.info.length,
+            source_name: t.info.source_name.clone(),
+        }
+    }
+
+    pub async fn queue_list(
+        State(s): State<Arc<WorkerApiState>>,
+        Path(id): Path<String>,
+    ) -> axum::response::Response {
+        let Some(g) = parse::<u64>(&id).map(GuildId) else {
+            return invalid();
+        };
+        let tracks = s.queues.list(g);
+        let mode = match s.queues.loop_mode(g) {
+            straight_rs_queue::LoopMode::Off => "off",
+            straight_rs_queue::LoopMode::Track => "track",
+            straight_rs_queue::LoopMode::Queue => "queue",
+        };
+        Json(QueueView {
+            tracks: tracks.iter().map(view_track).collect(),
+            loop_mode: mode,
+        })
+        .into_response()
+    }
+
+    pub async fn queue_enqueue(
+        State(s): State<Arc<WorkerApiState>>,
+        Path(id): Path<String>,
+        Json(b): Json<EnqueueBody>,
+    ) -> axum::response::Response {
+        let Some(g) = parse::<u64>(&id).map(GuildId) else {
+            return invalid();
+        };
+        if b.encoded.trim().is_empty() {
+            return invalid();
+        }
+        match s.queues.enqueue(g, track_from_body(b)) {
+            Ok(()) => StatusCode::NO_CONTENT.into_response(),
+            Err(QueueError::Full(_)) => {
+                err(StatusCode::CONFLICT, "queue_full", "Guild queue is full.")
+            }
+        }
+    }
+
+    pub async fn queue_clear(
+        State(s): State<Arc<WorkerApiState>>,
+        Path(id): Path<String>,
+    ) -> axum::response::Response {
+        let Some(g) = parse::<u64>(&id).map(GuildId) else {
+            return invalid();
+        };
+        s.queues.clear(g);
+        StatusCode::NO_CONTENT.into_response()
+    }
+
+    pub async fn queue_skip(
+        State(s): State<Arc<WorkerApiState>>,
+        Path(id): Path<String>,
+    ) -> axum::response::Response {
+        let Some(g) = parse::<u64>(&id).map(GuildId) else {
+            return invalid();
+        };
+        let Some(next) = s.queues.skip(g) else {
+            let Some(p) = s.client.get_player(g) else {
+                return no_player();
+            };
+            return act(s.clone(), async move { p.stop().await }).await;
+        };
+        let Some(p) = s.client.get_player(g) else {
+            return no_player();
+        };
+        act(s.clone(), async move { p.play(&next).await }).await
+    }
+}
+
+#[cfg(feature = "queue")]
+use queue_routes::{queue_clear, queue_enqueue, queue_list, queue_skip};
 async fn deadline_layer(
     State(s): State<Arc<WorkerApiState>>,
     req: axum::extract::Request,

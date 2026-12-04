@@ -393,6 +393,28 @@ async fn rest_handler(
             {"title": "Intro", "startTime": 0, "endTime": 1000, "duration": 1000, "thumbnails": []}
         ]))
         .into_response(),
+        ("GET", ["v4", "connection"]) => Json(json!({
+            "status": "good",
+            "metrics": {
+                "speed": {"bps": 1000.0, "kbps": 1.0, "mbps": 0.001},
+                "downloadedBytes": 1024, "durationSeconds": 1.0, "timestamp": 1
+            }
+        }))
+        .into_response(),
+        ("GET", ["v4", "meaning"]) => Json(json!({
+            "loadType": "meaning",
+            "data": {
+                "title": "Song", "description": "desc", "paragraphs": ["p"],
+                "url": "https://example.test", "provider": "wikipedia", "type": "track"
+            }
+        }))
+        .into_response(),
+        ("GET", ["v4", "trackstream"]) => Json(json!({
+            "url": "https://cdn.example/a.opus", "protocol": "http", "format": "webm/opus",
+            "formats": [{"itag": 251, "mimeType": "audio/webm", "bitrate": 1, "audioQuality": "AUDIO_QUALITY_MEDIUM"}]
+        }))
+        .into_response(),
+        ("GET", ["v4", "loadstream"]) => (StatusCode::OK, Bytes::from_static(b"PCM")).into_response(),
         ("POST", ["v4", "sessions", _, "players", gid, "mix"]) => {
             let mix_id = format!("mix-{gid}");
             let layer = json!({
@@ -426,6 +448,80 @@ async fn rest_handler(
         }
         ("DELETE", ["v4", "sessions", _, "players", _, "mix", mix_id]) => {
             s.mixes.lock().unwrap().remove(*mix_id);
+            StatusCode::NO_CONTENT.into_response()
+        }
+        (
+            "GET",
+            [
+                "v4",
+                "sessions",
+                _,
+                "players",
+                gid,
+                "sponsorblock",
+                "categories",
+            ],
+        ) => {
+            let cats = s
+                .sponsorblock
+                .lock()
+                .unwrap()
+                .get(*gid)
+                .and_then(|v| v.get("pluginCategories").cloned())
+                .unwrap_or_else(|| json!(["sponsor"]));
+            Json(cats).into_response()
+        }
+        (
+            "PUT",
+            [
+                "v4",
+                "sessions",
+                _,
+                "players",
+                gid,
+                "sponsorblock",
+                "categories",
+            ],
+        ) => {
+            let mut map = s.sponsorblock.lock().unwrap();
+            let state = map.entry(gid.to_string()).or_insert_with(|| {
+                json!({
+                    "enabled": false, "categories": [], "actionTypes": ["skip"], "segments": [],
+                    "lastSkippedUuid": null, "skipMarginMs": 150
+                })
+            });
+            state["pluginCategories"] = body_json.clone();
+            StatusCode::NO_CONTENT.into_response()
+        }
+        (
+            "DELETE",
+            [
+                "v4",
+                "sessions",
+                _,
+                "players",
+                gid,
+                "sponsorblock",
+                "categories",
+            ],
+        ) => {
+            if let Some(state) = s.sponsorblock.lock().unwrap().get_mut(*gid) {
+                state["pluginCategories"] = json!([]);
+            }
+            StatusCode::NO_CONTENT.into_response()
+        }
+        ("GET", ["v4", "sessions", _, "players", _gid, "track", "lyrics"]) => Json(json!({
+            "sourceName": "youtube", "provider": "lavalyrics", "text": null,
+            "lines": [{"timestamp": 0, "duration": 1000, "line": "hello"}], "plugin": {}
+        }))
+        .into_response(),
+        ("GET", ["v4", "lyrics"]) => Json(json!({
+            "sourceName": "youtube", "provider": "lavalyrics", "text": "plain",
+            "lines": [], "plugin": {}
+        }))
+        .into_response(),
+        ("POST", ["v4", "sessions", _, "players", _, "lyrics", "subscribe"])
+        | ("DELETE", ["v4", "sessions", _, "players", _, "lyrics", "subscribe"]) => {
             StatusCode::NO_CONTENT.into_response()
         }
         ("GET", ["v4", "sessions", _, "players", gid, "sponsorblock"]) => {

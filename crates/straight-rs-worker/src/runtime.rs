@@ -203,6 +203,14 @@ impl<D: GatewayDriver> WorkerBuilder<D> {
                 publisher.publish(&relay_status);
             }
         });
+        #[cfg(feature = "queue")]
+        let queues = straight_rs_queue::QueueManager::new();
+        #[cfg(feature = "queue")]
+        let _queue_driver = {
+            let client_for_queue = client.clone();
+            straight_rs_queue::QueueDriver::spawn(client_for_queue, queues.clone())
+        };
+
         Ok(RunningWorker {
             client: Some(client),
             status: status_state,
@@ -220,6 +228,10 @@ impl<D: GatewayDriver> WorkerBuilder<D> {
             relay_task: Some(relay_task),
             shutdown_timeout,
             bind_addr,
+            #[cfg(feature = "queue")]
+            queues,
+            #[cfg(feature = "queue")]
+            _queue_driver,
         })
     }
 }
@@ -242,6 +254,10 @@ pub struct RunningWorker {
     relay_task: Option<JoinHandle<()>>,
     shutdown_timeout: std::time::Duration,
     bind_addr: std::net::SocketAddr,
+    #[cfg(feature = "queue")]
+    queues: straight_rs_queue::QueueManager,
+    #[cfg(feature = "queue")]
+    _queue_driver: straight_rs_queue::QueueDriver,
 }
 impl RunningWorker {
     pub fn router(&self) -> axum::Router {
@@ -258,6 +274,8 @@ impl RunningWorker {
             },
             body_limit: self.body_limit,
             deadline: self.callback_timeout,
+            #[cfg(feature = "queue")]
+            queues: self.queues.clone(),
         });
         let auth = crate::auth::AuthState::new(
             crate::config::SecretString::new(self.api_token.expose_secret()),

@@ -54,6 +54,9 @@ pub struct PlayerVoice {
 pub struct UpdatePlayer {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub track: Option<UpdateTrack>,
+    /// NodeLink: preload the next track for gapless transitions.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub next_track: Option<UpdateTrack>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub position: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -66,6 +69,9 @@ pub struct UpdatePlayer {
     pub filters: Option<Filters>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub voice: Option<VoiceState>,
+    /// NodeLink: smooth volume transitions.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fading: Option<Fading>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
@@ -80,4 +86,43 @@ pub struct UpdateTrack {
     /// NodeLink: select an alternate audio stream (e.g. YouTube auto-dub).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub audio_track_id: Option<String>,
+}
+
+/// NodeLink fade curve name.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum FadeCurve {
+    Linear,
+    Exponential,
+    Logarithmic,
+    #[serde(rename = "s-curve")]
+    SCurve,
+    #[serde(other)]
+    Unknown,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FadeSetting {
+    pub duration: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub curve: Option<FadeCurve>,
+}
+
+/// NodeLink `fading` block on [`UpdatePlayer`].
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Fading {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enabled: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub track_start: Option<FadeSetting>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub track_end: Option<FadeSetting>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub track_stop: Option<FadeSetting>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seek: Option<FadeSetting>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ducking: Option<FadeSetting>,
 }

@@ -214,12 +214,14 @@ fn merge(user: UpdatePlayer, base: UpdatePlayer) -> UpdatePlayer {
     };
     UpdatePlayer {
         track: user.track.or(base.track),
+        next_track: user.next_track.or(base.next_track),
         position,
         end_time,
         volume: user.volume.or(base.volume),
         paused: user.paused.or(base.paused),
         filters: user.filters.or(base.filters),
         voice: user.voice.or(base.voice),
+        fading: user.fading.or(base.fading),
     }
 }
 

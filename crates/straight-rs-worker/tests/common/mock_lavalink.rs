@@ -94,9 +94,51 @@ impl MockLavalink {
             let fail_flag = fail_flag.clone();
             async move {
                 let value = serde_json::from_slice(&body).unwrap_or(Value::Null);
-                recorded.lock().unwrap().push(Recorded { method: method.to_string(), path: uri.path().to_owned(), query: uri.query().unwrap_or_default().to_owned(), body: value.clone() });
+                let path = uri.path().to_owned();
+                recorded.lock().unwrap().push(Recorded { method: method.to_string(), path: path.clone(), query: uri.query().unwrap_or_default().to_owned(), body: value.clone() });
                 if method == Method::PATCH && fail_flag.load(std::sync::atomic::Ordering::SeqCst) {
-                    (StatusCode::INTERNAL_SERVER_ERROR, axum::Json(serde_json::json!({"timestamp": 0, "status": 500, "error": "Internal Server Error", "message": "synthetic-provider-secret", "path": uri.path()}))).into_response()
+                    (StatusCode::INTERNAL_SERVER_ERROR, axum::Json(serde_json::json!({"timestamp": 0, "status": 500, "error": "Internal Server Error", "message": "synthetic-provider-secret", "path": path}))).into_response()
+                } else if method == Method::GET && path.starts_with("/v4/loadlyrics") {
+                    axum::Json(serde_json::json!({
+                        "loadType": "lyrics",
+                        "data": {"synced": true, "lang": "en", "source": "youtube",
+                            "lines": [{"text": "hi", "time": 0.0, "duration": 1000.0}], "text": null}
+                    })).into_response()
+                } else if method == Method::GET && path.starts_with("/v4/loadchapters") {
+                    axum::Json(serde_json::json!([
+                        {"title": "Intro", "startTime": 0, "endTime": 1000, "duration": 1000, "thumbnails": []}
+                    ])).into_response()
+                } else if method == Method::POST && path.contains("/mix") && !path.contains("/mix/") {
+                    axum::Json(serde_json::json!({
+                        "mixId": "mix-1", "volume": value.get("volume").cloned().unwrap_or(serde_json::json!(0.8)),
+                        "track": synthetic_track(value["track"]["encoded"].as_str().unwrap_or("MIX"))
+                    })).into_response()
+                } else if method == Method::GET && path.ends_with("/mix") {
+                    axum::Json(serde_json::json!([])).into_response()
+                } else if (method == Method::PATCH || method == Method::DELETE) && path.contains("/mix/") {
+                    if method == Method::DELETE {
+                        StatusCode::NO_CONTENT.into_response()
+                    } else {
+                        axum::Json(serde_json::json!({
+                            "mixId": "mix-1", "volume": value.get("volume").cloned().unwrap_or(serde_json::json!(0.5)),
+                            "track": synthetic_track("MIX")
+                        })).into_response()
+                    }
+                } else if method == Method::GET && path.ends_with("/sponsorblock") {
+                    axum::Json(serde_json::json!({
+                        "enabled": false, "categories": [], "actionTypes": ["skip"], "segments": [],
+                        "lastSkippedUuid": null, "skipMarginMs": 150
+                    })).into_response()
+                } else if (method == Method::PATCH || method == Method::POST) && path.ends_with("/sponsorblock") {
+                    axum::Json(serde_json::json!({
+                        "enabled": value.get("enabled").and_then(|v| v.as_bool()).unwrap_or(true),
+                        "categories": value.get("categories").cloned().unwrap_or(serde_json::json!(["sponsor"])),
+                        "actionTypes": value.get("actionTypes").cloned().unwrap_or(serde_json::json!(["skip"])),
+                        "segments": [], "lastSkippedUuid": null,
+                        "skipMarginMs": value.get("skipMarginMs").and_then(|v| v.as_u64()).unwrap_or(150)
+                    })).into_response()
+                } else if method == Method::DELETE && path.ends_with("/sponsorblock") {
+                    StatusCode::NO_CONTENT.into_response()
                 } else if method == Method::PATCH {
                     let track = value["track"]["encoded"].as_str().map(synthetic_track);
                     axum::Json(serde_json::json!({"guildId": "1", "track": track, "volume": 100, "paused": false, "state": {"time": 0, "position": 0, "connected": true, "ping": 1}, "voice": {"token": "synthetic-voice-token", "endpoint": "synthetic-voice-endpoint.example:443", "sessionId": "synthetic-voice-session"}, "filters": {}})).into_response()

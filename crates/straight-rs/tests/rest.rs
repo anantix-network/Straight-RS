@@ -8,7 +8,11 @@ use straight_rs::{Error, GuildId, LoadResult, NodeConfig};
 fn rest(m: &Mock) -> RestClient {
     let mut cfg = NodeConfig::new(m.host(), "pw");
     cfg.request_timeout = Duration::from_secs(3);
-    RestClient::new(&cfg, "straight-rs-test")
+    RestClient::new(
+        &cfg,
+        "straight-rs-test",
+        std::sync::Arc::new(straight_rs::metrics::ClientMetrics::default()),
+    )
 }
 
 #[tokio::test]
@@ -125,7 +129,11 @@ async fn timeout_is_reported() {
         .store(500, std::sync::atomic::Ordering::SeqCst);
     let mut cfg = NodeConfig::new(m.host(), "pw");
     cfg.request_timeout = Duration::from_millis(100);
-    let r = RestClient::new(&cfg, "t");
+    let r = RestClient::new(
+        &cfg,
+        "t",
+        std::sync::Arc::new(straight_rs::metrics::ClientMetrics::default()),
+    );
     let e = r
         .update_player("s", GuildId(1), &UpdatePlayer::default(), false)
         .await
@@ -151,7 +159,11 @@ async fn in_flight_is_released_when_request_is_dropped() {
         .store(300, std::sync::atomic::Ordering::SeqCst);
     let mut cfg = NodeConfig::new(m.host(), "pw");
     cfg.request_timeout = Duration::from_millis(50);
-    let r = RestClient::new(&cfg, "t");
+    let r = RestClient::new(
+        &cfg,
+        "t",
+        std::sync::Arc::new(straight_rs::metrics::ClientMetrics::default()),
+    );
     assert!(
         r.update_player("s", GuildId(1), &UpdatePlayer::default(), false)
             .await

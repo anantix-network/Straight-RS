@@ -1,7 +1,9 @@
 mod common;
 use common::*;
 use std::time::Duration;
-use straight_rs::model::{LyricsLoadResult, UpdateSponsorBlock};
+use straight_rs::model::{
+    FadeCurve, FadeSetting, Fading, LyricsLoadResult, UpdatePlayer, UpdateSponsorBlock, UpdateTrack,
+};
 use straight_rs::{Event, GuildId, VoiceReceiveFormat, VoiceReceiveOp, encode_frame};
 
 #[tokio::test]
@@ -35,6 +37,55 @@ async fn lyrics_chapters_mix_and_sponsorblock_rest() {
         .unwrap();
     assert!(sb.enabled);
     p.clear_sponsorblock().await.unwrap();
+}
+
+#[tokio::test]
+async fn connection_meaning_trackstream_loadstream() {
+    let mock = Mock::start().await;
+    let c = client(&[&mock]).await;
+
+    let conn = c.connection().await.unwrap();
+    assert_eq!(conn.status, "good");
+    assert!(conn.metrics.speed.bps > 0.0);
+
+    match c.meaning("QAAA", Some("en")).await.unwrap() {
+        straight_rs::model::MeaningLoadResult::Meaning(m) => {
+            assert_eq!(m.title, "Song");
+            assert_eq!(m.provider.as_deref(), Some("wikipedia"));
+        }
+        other => panic!("{other:?}"),
+    }
+
+    let stream = c.trackstream("QAAA", Some(251)).await.unwrap();
+    assert!(stream.url.starts_with("https://"));
+    assert!(!stream.formats.is_empty());
+
+    let pcm = c.nodes()[0]
+        .rest()
+        .loadstream("QAAA", Some(0), Some(100))
+        .await
+        .unwrap();
+    assert_eq!(&pcm[..], b"PCM");
+
+    // nextTrack + fading serialize on UpdatePlayer
+    let body = serde_json::to_value(UpdatePlayer {
+        next_track: Some(UpdateTrack {
+            encoded: Some(Some("NEXT".into())),
+            ..Default::default()
+        }),
+        fading: Some(Fading {
+            enabled: Some(true),
+            track_start: Some(FadeSetting {
+                duration: 1000,
+                curve: Some(FadeCurve::Linear),
+            }),
+            ..Default::default()
+        }),
+        ..Default::default()
+    })
+    .unwrap();
+    assert_eq!(body["nextTrack"]["encoded"], "NEXT");
+    assert_eq!(body["fading"]["enabled"], true);
 }
 
 #[tokio::test]

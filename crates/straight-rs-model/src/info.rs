@@ -31,6 +31,69 @@ impl Info {
     pub fn is_nodelink(&self) -> bool {
         self.is_nodelink == Some(true)
     }
+
+    /// Feature flags derived from this `/v4/info` payload.
+    pub fn capabilities(&self) -> NodeCapabilities<'_> {
+        NodeCapabilities { info: self }
+    }
+
+    pub fn has_filter(&self, name: &str) -> bool {
+        self.filters.iter().any(|f| f == name)
+    }
+
+    pub fn has_source(&self, name: &str) -> bool {
+        self.source_managers.iter().any(|s| s == name)
+    }
+
+    pub fn has_plugin(&self, name: &str) -> bool {
+        self.plugins.iter().any(|p| p.name == name)
+    }
+
+    /// DAVE: NodeLink, or Lavalink 4.2.0+.
+    pub fn supports_dave(&self) -> bool {
+        self.is_nodelink() || (self.version.major, self.version.minor) >= (4, 2)
+    }
+}
+
+/// Read-only view of what a node advertised on `/v4/info`.
+#[derive(Clone, Copy, Debug)]
+pub struct NodeCapabilities<'a> {
+    info: &'a Info,
+}
+
+impl<'a> NodeCapabilities<'a> {
+    pub fn is_nodelink(self) -> bool {
+        self.info.is_nodelink()
+    }
+    pub fn supports_dave(self) -> bool {
+        self.info.supports_dave()
+    }
+    pub fn has_filter(self, name: &str) -> bool {
+        self.info.has_filter(name)
+    }
+    pub fn has_source(self, name: &str) -> bool {
+        self.info.has_source(name)
+    }
+    pub fn has_plugin(self, name: &str) -> bool {
+        self.info.has_plugin(name)
+    }
+    /// NodeLink built-in lyrics REST, or a LavaLyrics-style plugin.
+    pub fn supports_lyrics_rest(self) -> bool {
+        self.is_nodelink() || self.has_plugin("lavalyrics-plugin") || self.has_plugin("lyrics")
+    }
+    /// NodeLink audio mixer (mix REST + events).
+    pub fn supports_mixer(self) -> bool {
+        self.is_nodelink()
+    }
+    pub fn version(self) -> &'a Version {
+        &self.info.version
+    }
+    pub fn filters(self) -> &'a [String] {
+        &self.info.filters
+    }
+    pub fn sources(self) -> &'a [String] {
+        &self.info.source_managers
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

@@ -218,6 +218,30 @@ fn nodelink_info_without_jvm_parses() {
     assert!(i.jvm.is_none());
     assert!(i.lavaplayer.is_none());
     assert!(i.plugins.is_empty());
+    let caps = i.capabilities();
+    assert!(caps.supports_dave());
+    assert!(caps.supports_mixer());
+    assert!(caps.supports_lyrics_rest());
+    assert!(caps.has_filter("echo"));
+    assert!(caps.has_source("spotify"));
+}
+
+#[test]
+fn lavalink_info_capabilities() {
+    let info = json!({
+        "version":{"semver":"4.0.8","major":4,"minor":0,"patch":8,"preRelease":null,"build":null},
+        "buildTime":1,"git":{"branch":"main","commit":"abc","commitTime":2},
+        "jvm":"17","lavaplayer":"2",
+        "sourceManagers":["youtube"],"filters":["volume"],
+        "plugins":[{"name":"lavalyrics-plugin","version":"1"}]
+    });
+    let i: Info = serde_json::from_value(info).unwrap();
+    let caps = i.capabilities();
+    assert!(!caps.is_nodelink());
+    assert!(!caps.supports_dave());
+    assert!(!caps.supports_mixer());
+    assert!(caps.supports_lyrics_rest());
+    assert!(caps.has_plugin("lavalyrics-plugin"));
 }
 
 #[test]
@@ -380,6 +404,31 @@ fn ws_known_messages() {
     assert!(matches!(
         WsMessage::parse(sb_skip).unwrap(),
         WsMessage::Event(Event::SponsorBlockSegmentSkipped { .. })
+    ));
+    let lyrics_found = r#"{"op":"event","type":"LyricsFoundEvent","guildId":"1","lyrics":{"sourceName":"yt","provider":"ll","text":null,"lines":[{"timestamp":0,"duration":1,"line":"hi"}],"plugin":{}}}"#;
+    assert!(matches!(
+        WsMessage::parse(lyrics_found).unwrap(),
+        WsMessage::Event(Event::LyricsFound { .. })
+    ));
+    let lyrics_miss = r#"{"op":"event","type":"LyricsNotFoundEvent","guildId":"1"}"#;
+    assert!(matches!(
+        WsMessage::parse(lyrics_miss).unwrap(),
+        WsMessage::Event(Event::LyricsNotFound { .. })
+    ));
+    let line_upd = r#"{"op":"event","type":"LineUpdateEvent","guildId":"1","line":{"timestamp":10,"duration":20,"line":"yo"}}"#;
+    assert!(matches!(
+        WsMessage::parse(line_upd).unwrap(),
+        WsMessage::Event(Event::LyricsLine { .. })
+    ));
+    let segs = r#"{"op":"event","type":"SegmentsLoaded","guildId":"1","segments":[{"category":"sponsor","start":0,"end":1000}]}"#;
+    assert!(matches!(
+        WsMessage::parse(segs).unwrap(),
+        WsMessage::Event(Event::SegmentsLoaded { .. })
+    ));
+    let chap = r#"{"op":"event","type":"ChapterStarted","guildId":"1","chapter":{"name":"A","start":0,"end":100,"private":false}}"#;
+    assert!(matches!(
+        WsMessage::parse(chap).unwrap(),
+        WsMessage::Event(Event::ChapterStarted { .. })
     ));
 }
 

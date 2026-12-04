@@ -84,11 +84,12 @@ impl ClientBuilder {
         {
             let _ = rustls::crypto::ring::default_provider().install_default();
         }
+        let metrics = Arc::new(crate::metrics::ClientMetrics::default());
         let nodes: Vec<Arc<Node>> = self
             .nodes
             .into_iter()
             .enumerate()
-            .map(|(i, cfg)| Node::new(i, cfg, &self.client_name))
+            .map(|(i, cfg)| Node::new(i, cfg, &self.client_name, metrics.clone()))
             .collect();
         let (events, _) = broadcast::channel(self.event_capacity);
         let receiver = events.subscribe();
@@ -99,6 +100,7 @@ impl ClientBuilder {
             events,
             self.strategy,
             self.gateway,
+            metrics,
         ));
         for node in &hub.nodes {
             tokio::spawn(node.clone().run(hub.clone()));
@@ -136,6 +138,11 @@ impl LavalinkClient {
 
     pub fn nodes(&self) -> &[Arc<Node>] {
         &self.hub.nodes
+    }
+
+    /// Snapshot of client counters (nodes, reconnects, failover, REST errors).
+    pub fn metrics(&self) -> crate::metrics::MetricsSnapshot {
+        self.hub.metrics.snapshot()
     }
 
     /// Waits until at least one node is ready.
@@ -184,6 +191,29 @@ impl LavalinkClient {
         lang: Option<&str>,
     ) -> Result<crate::model::LyricsLoadResult> {
         self.any_node()?.rest().load_lyrics(encoded, lang).await
+    }
+
+    /// NodeLink `GET /v4/meaning`.
+    pub async fn meaning(
+        &self,
+        encoded: &str,
+        lang: Option<&str>,
+    ) -> Result<crate::model::MeaningLoadResult> {
+        self.any_node()?.rest().meaning(encoded, lang).await
+    }
+
+    /// NodeLink `GET /v4/trackstream`.
+    pub async fn trackstream(
+        &self,
+        encoded: &str,
+        itag: Option<u32>,
+    ) -> Result<crate::model::TrackStream> {
+        self.any_node()?.rest().trackstream(encoded, itag).await
+    }
+
+    /// NodeLink `GET /v4/connection` on any ready node.
+    pub async fn connection(&self) -> Result<crate::model::ConnectionStatus> {
+        self.any_node()?.rest().connection().await
     }
 
     /// `GET /v4/loadchapters` on any ready node (NodeLink).

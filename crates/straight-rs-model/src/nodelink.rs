@@ -184,3 +184,84 @@ pub struct UpdateSponsorBlock {
 pub struct SetSponsorBlockSegments {
     pub segments: Vec<SponsorBlockSegment>,
 }
+
+/// `GET /v4/connection` speed sample.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConnectionSpeed {
+    pub bps: f64,
+    pub kbps: f64,
+    pub mbps: f64,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConnectionMetrics {
+    pub speed: ConnectionSpeed,
+    pub downloaded_bytes: u64,
+    pub duration_seconds: f64,
+    pub timestamp: u64,
+}
+
+/// `GET /v4/connection` response.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConnectionStatus {
+    pub status: String,
+    pub metrics: ConnectionMetrics,
+}
+
+/// Payload inside `loadType: "meaning"`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MeaningData {
+    pub title: String,
+    #[serde(default)]
+    pub description: Option<String>,
+    #[serde(default)]
+    pub paragraphs: Vec<String>,
+    #[serde(default)]
+    pub url: Option<String>,
+    #[serde(default)]
+    pub provider: Option<String>,
+    #[serde(default, rename = "type")]
+    pub kind: Option<String>,
+}
+
+/// `GET /v4/meaning` result.
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(tag = "loadType", content = "data", rename_all = "camelCase")]
+pub enum MeaningLoadResult {
+    #[serde(rename = "meaning")]
+    Meaning(MeaningData),
+    #[serde(rename = "empty")]
+    Empty(Value),
+    #[serde(rename = "error")]
+    Error(Exception),
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TrackStreamFormat {
+    #[serde(default)]
+    pub itag: Option<u32>,
+    #[serde(default)]
+    pub mime_type: Option<String>,
+    #[serde(default)]
+    pub bitrate: Option<u64>,
+    #[serde(default)]
+    pub audio_quality: Option<String>,
+}
+
+/// `GET /v4/trackstream` JSON body.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TrackStream {
+    pub url: String,
+    #[serde(default)]
+    pub protocol: Option<String>,
+    #[serde(default)]
+    pub format: Option<String>,
+    #[serde(default)]
+    pub formats: Vec<TrackStreamFormat>,
+}

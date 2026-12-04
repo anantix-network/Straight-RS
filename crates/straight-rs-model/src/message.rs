@@ -1,4 +1,5 @@
 use crate::nodelink::{MixEndReason, SponsorBlockSegment};
+use crate::plugins::{PluginChapter, PluginLyrics, PluginLyricsLine, PluginSponsorSegment};
 use crate::{Exception, GuildId, PlayerState, Stats, Track};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -87,6 +88,42 @@ pub enum Event {
         guild_id: GuildId,
         segment: SponsorBlockSegment,
     },
+    /// LavaLyrics: lyrics resolved for the subscribed player.
+    #[serde(rename = "LyricsFoundEvent", rename_all = "camelCase")]
+    LyricsFound {
+        guild_id: GuildId,
+        lyrics: PluginLyrics,
+    },
+    /// LavaLyrics: no lyrics for the subscribed player.
+    #[serde(rename = "LyricsNotFoundEvent", rename_all = "camelCase")]
+    LyricsNotFound { guild_id: GuildId },
+    /// LavaLyrics timed line (`LineUpdateEvent`).
+    #[serde(rename = "LineUpdateEvent", rename_all = "camelCase")]
+    LyricsLine {
+        guild_id: GuildId,
+        line: PluginLyricsLine,
+    },
+    /// Lavalink SponsorBlock plugin (not NodeLink's richer segment event).
+    #[serde(rename = "SegmentsLoaded", rename_all = "camelCase")]
+    SegmentsLoaded {
+        guild_id: GuildId,
+        segments: Vec<PluginSponsorSegment>,
+    },
+    #[serde(rename = "SegmentSkipped", rename_all = "camelCase")]
+    SegmentSkipped {
+        guild_id: GuildId,
+        segment: PluginSponsorSegment,
+    },
+    #[serde(rename = "ChaptersLoaded", rename_all = "camelCase")]
+    ChaptersLoaded {
+        guild_id: GuildId,
+        chapters: Vec<PluginChapter>,
+    },
+    #[serde(rename = "ChapterStarted", rename_all = "camelCase")]
+    ChapterStarted {
+        guild_id: GuildId,
+        chapter: PluginChapter,
+    },
 }
 
 impl Event {
@@ -100,7 +137,14 @@ impl Event {
             | Self::MixStarted { guild_id, .. }
             | Self::MixEnded { guild_id, .. }
             | Self::SponsorBlockSegmentsLoaded { guild_id, .. }
-            | Self::SponsorBlockSegmentSkipped { guild_id, .. } => *guild_id,
+            | Self::SponsorBlockSegmentSkipped { guild_id, .. }
+            | Self::LyricsFound { guild_id, .. }
+            | Self::LyricsNotFound { guild_id, .. }
+            | Self::LyricsLine { guild_id, .. }
+            | Self::SegmentsLoaded { guild_id, .. }
+            | Self::SegmentSkipped { guild_id, .. }
+            | Self::ChaptersLoaded { guild_id, .. }
+            | Self::ChapterStarted { guild_id, .. } => *guild_id,
         }
     }
 }

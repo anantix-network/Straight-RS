@@ -5,7 +5,8 @@ pub const DAVE_REQUIRED_CLOSE_CODE: u16 = 4017;
 use serde_json::Value;
 use std::sync::Arc;
 use straight_rs_model::{
-    self as model, Exception, GuildId, MixEndReason, PlayerState, SponsorBlockSegment, Stats, Track,
+    self as model, Exception, GuildId, MixEndReason, PlayerState, PluginChapter, PluginLyrics,
+    PluginLyricsLine, PluginSponsorSegment, SponsorBlockSegment, Stats, Track,
 };
 
 #[derive(Clone, Debug)]
@@ -84,6 +85,41 @@ pub enum Event {
         guild: GuildId,
         segment: Arc<SponsorBlockSegment>,
     },
+    LyricsFound {
+        node: usize,
+        guild: GuildId,
+        lyrics: Arc<PluginLyrics>,
+    },
+    LyricsNotFound {
+        node: usize,
+        guild: GuildId,
+    },
+    LyricsLine {
+        node: usize,
+        guild: GuildId,
+        line: Arc<PluginLyricsLine>,
+    },
+    /// Lavalink SponsorBlock plugin event (see also NodeLink `SponsorBlock*`).
+    SegmentsLoaded {
+        node: usize,
+        guild: GuildId,
+        segments: Arc<[PluginSponsorSegment]>,
+    },
+    SegmentSkipped {
+        node: usize,
+        guild: GuildId,
+        segment: Arc<PluginSponsorSegment>,
+    },
+    ChaptersLoaded {
+        node: usize,
+        guild: GuildId,
+        chapters: Arc<[PluginChapter]>,
+    },
+    ChapterStarted {
+        node: usize,
+        guild: GuildId,
+        chapter: Arc<PluginChapter>,
+    },
     PlayerMigrated {
         guild: GuildId,
         from: usize,
@@ -109,6 +145,13 @@ impl Event {
             | Self::MixEnded { guild, .. }
             | Self::SponsorBlockSegmentsLoaded { guild, .. }
             | Self::SponsorBlockSegmentSkipped { guild, .. }
+            | Self::LyricsFound { guild, .. }
+            | Self::LyricsNotFound { guild, .. }
+            | Self::LyricsLine { guild, .. }
+            | Self::SegmentsLoaded { guild, .. }
+            | Self::SegmentSkipped { guild, .. }
+            | Self::ChaptersLoaded { guild, .. }
+            | Self::ChapterStarted { guild, .. }
             | Self::PlayerMigrated { guild, .. } => Some(*guild),
             _ => None,
         }
@@ -211,6 +254,40 @@ impl Event {
                     segment: Arc::new(segment),
                 }
             }
+            model::Event::LyricsFound { guild_id, lyrics } => Self::LyricsFound {
+                node,
+                guild: guild_id,
+                lyrics: Arc::new(lyrics),
+            },
+            model::Event::LyricsNotFound { guild_id } => Self::LyricsNotFound {
+                node,
+                guild: guild_id,
+            },
+            model::Event::LyricsLine { guild_id, line } => Self::LyricsLine {
+                node,
+                guild: guild_id,
+                line: Arc::new(line),
+            },
+            model::Event::SegmentsLoaded { guild_id, segments } => Self::SegmentsLoaded {
+                node,
+                guild: guild_id,
+                segments: segments.into(),
+            },
+            model::Event::SegmentSkipped { guild_id, segment } => Self::SegmentSkipped {
+                node,
+                guild: guild_id,
+                segment: Arc::new(segment),
+            },
+            model::Event::ChaptersLoaded { guild_id, chapters } => Self::ChaptersLoaded {
+                node,
+                guild: guild_id,
+                chapters: chapters.into(),
+            },
+            model::Event::ChapterStarted { guild_id, chapter } => Self::ChapterStarted {
+                node,
+                guild: guild_id,
+                chapter: Arc::new(chapter),
+            },
         }
     }
 }

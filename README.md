@@ -32,6 +32,8 @@ Install either client package from the repository's `main` branch:
 [dependencies]
 straight-rs = { git = "https://github.com/anantix-network/Straight-RS", branch = "main" }
 tokio = { version = "1", features = ["full"] }
+# Optional per-guild queue (enqueue / skip / loop / auto-advance):
+# straight-rs-queue = { git = "https://github.com/anantix-network/Straight-RS", branch = "main" }
 ```
 
 For a standalone playback worker, use the separate `straight-rs-worker` crate
@@ -48,12 +50,13 @@ process-lifecycle requirements.
 
 Optional features:
 
-| Feature    | What it adds                                           |
-|------------|--------------------------------------------------------|
-| `serenity` | Convert serenity voice events for Straight-RS          |
-| `twilight` | Convert twilight voice events for Straight-RS          |
-| `songbird` | Convert songbird connection info for Straight-RS       |
-| `tls`      | Connect to `https://` / `wss://` Lavalink nodes        |
+| Feature      | What it adds                                           |
+|--------------|--------------------------------------------------------|
+| `serenity`   | Convert serenity voice events for Straight-RS          |
+| `twilight`   | Convert twilight voice events for Straight-RS          |
+| `songbird`   | Convert songbird connection info for Straight-RS       |
+| `tls`        | Connect to `https://` / `wss://` Lavalink nodes        |
+| `prometheus` | Push `client.metrics()` into the default Prometheus registry |
 
 ```toml
 straight-rs = { git = "https://github.com/anantix-network/Straight-RS", features = ["twilight", "tls"] }
@@ -242,6 +245,12 @@ curl -X POST -H "Authorization: Bearer $WORKER_API_TOKEN" \\
 curl -X POST -H "Authorization: Bearer $WORKER_API_TOKEN" \\
   -H 'Content-Type: application/json' -d '{"identifier":"ytsearch:lofi"}' \\
   http://127.0.0.1:8080/v1/guilds/123456789012345678/play
+# NodeLink extras (sanitized JSON; no secrets):
+# GET  .../lyrics?encoded=...&lang=en
+# GET  .../chapters?encoded=...
+# POST/GET/PATCH/DELETE .../mix[/{mix_id}]
+# GET/PATCH/POST/DELETE .../sponsorblock
+# Optional feature `queue`: GET/POST/DELETE .../queue , POST .../queue/skip
 ```
 
 Run the worker under a process supervisor (for example, systemd with
@@ -274,16 +283,49 @@ Straight-RS implements the [minimum NodeLink client requirements](https://nodeli
 
 | Area | API |
 |------|-----|
-| Lyrics | `client.load_lyrics(encoded, lang)` |
+| Lyrics | `client.load_lyrics(encoded, lang)`; `player.subscribe_lyrics` (LavaLyrics path also) |
 | Chapters | `client.load_chapters(encoded)` |
 | Mixer | `player.add_mix` / `mixes` / `set_mix_volume` / `remove_mix`; events `MixStarted` / `MixEnded` |
 | SponsorBlock | `player.sponsorblock` / `update_sponsorblock` / `set_sponsorblock_segments` / `clear_sponsorblock`; segment events |
 | Extra filters | `echo`, `chorus`, `compressor`, `highPass`, `phaser`, `spatial` on `Filters` |
 | Voice receive | `player.voice_receive()` (experimental binary WebSocket) |
-| Update extras | `UpdateTrack::audio_track_id`; `voice.channelId` already required |
+| Update extras | `UpdateTrack::audio_track_id`; `UpdatePlayer::next_track` + `fading`; `voice.channelId` already required |
+| Connection | `node.connection()` / `client.connection()` |
+| Meaning | `client.meaning(encoded, lang)` |
+| Track stream | `client.trackstream(encoded, itag)`; raw PCM via `RestClient::loadstream` |
 | Search prefixes | `straight_rs::nodelink::SEARCH_PREFIXES` (pass any prefix to `load`) |
 
 `/v4/info` accepts NodeLink payloads (`isNodelink`, no `jvm`/`lavaplayer`). Detect with `info.is_nodelink()`.
+
+## Metrics
+
+`client.metrics()` returns a [`MetricsSnapshot`](crates/straight-rs/src/metrics.rs) of node ready/down counts, reconnects, failover migrations, event lag drops, and REST errors by class. The same sites emit `tracing` debug events. With the `prometheus` feature, call `straight_rs::update_prometheus(&client.metrics())` to publish gauges on the default registry (no scrape endpoint is started for you).
+
+## Detecting capabilities
+
+Use cached `/v4/info` (fetched once per node):
+
+```rust
+let caps = node.capabilities().await?;
+if caps.is_nodelink() {
+    // NodeLink-only APIs: mixer, loadlyrics, …
+}
+if caps.supports_lyrics_rest() { /* … */ }
+if caps.has_filter("echo") { /* … */ }
+if caps.has_source("spotify") { /* … */ }
+```
+
+`Info::capabilities()` exposes the same helpers without going through `Node`.
+
+## Lavalink plugins
+
+| Plugin | API |
+|--------|-----|
+| LavaLyrics | `player.current_lyrics`, `player.subscribe_lyrics` / `unsubscribe_lyrics`; REST `lyrics_for_encoded`; events `LyricsFound`, `LyricsNotFound`, `LyricsLine` |
+| SponsorBlock (Lavalink plugin) | `player.sponsorblock_categories` / `set_*` / `clear_*`; events `SegmentsLoaded`, `SegmentSkipped`, `ChaptersLoaded`, `ChapterStarted` |
+| LavaSrc | `straight_rs::lavasrc::SEARCH_PREFIXES` |
+
+NodeLink’s richer SponsorBlock REST (`player.sponsorblock`, segment events named `SponsorBlock*`) stays unchanged and is separate from the Lavalink plugin’s `/sponsorblock/categories` API.
 
 ## DAVE (end-to-end encrypted voice)
 

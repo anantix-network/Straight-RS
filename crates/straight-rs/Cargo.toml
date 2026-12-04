@@ -13,6 +13,7 @@ tls = ["dep:hyper-rustls", "dep:rustls", "tokio-tungstenite/rustls-tls-webpki-ro
 serenity = ["dep:serenity"]
 twilight = ["dep:twilight-model"]
 songbird = ["dep:songbird"]
+prometheus = ["dep:prometheus"]
 e2e = []
 
 [dependencies]
@@ -37,11 +38,13 @@ rustls = { version = "0.23", optional = true, default-features = false, features
 serenity = { version = "0.12", optional = true, default-features = false, features = ["model", "rustls_backend"] }
 twilight-model = { version = "0.17", optional = true }
 songbird = { version = "0.6", optional = true, default-features = false }
+prometheus = { version = "0.14", optional = true, default-features = false }
 
 [dev-dependencies]
 axum = { version = "0.8", features = ["ws"] }
 tokio = { workspace = true, features = ["rt-multi-thread"] }
 criterion = "0.8"
+straight-rs-queue = { path = "../straight-rs-queue" }
 
 [[bench]]
 name = "core"

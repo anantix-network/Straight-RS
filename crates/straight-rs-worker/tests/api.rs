@@ -110,14 +110,21 @@ async fn call(h: &Harness, uri: &str, body: &str) -> (StatusCode, String) {
     (status, body_text(response).await)
 }
 fn request(uri: &str, auth: Option<&str>, body: &str) -> Request<Body> {
-    let mut builder =
-        if uri == "/healthz" || uri == "/readyz" || uri == "/not-found" || uri.ends_with("/player")
-        {
-            Request::get(uri)
-        } else {
-            Request::post(uri)
-        }
-        .header("content-type", "application/json");
+    let get = uri == "/healthz"
+        || uri == "/readyz"
+        || uri == "/not-found"
+        || uri.ends_with("/player")
+        || uri.contains("/lyrics")
+        || uri.contains("/chapters")
+        || (uri.contains("/mix") && body.is_empty() && !uri.contains("volume"))
+        || (uri.ends_with("/sponsorblock") && body.is_empty())
+        || (uri.ends_with("/queue") && body.is_empty());
+    let mut builder = if get {
+        Request::get(uri)
+    } else {
+        Request::post(uri)
+    }
+    .header("content-type", "application/json");
     if let Some(value) = auth {
         builder = builder.header("authorization", value);
     }
@@ -127,6 +134,33 @@ fn request(uri: &str, auth: Option<&str>, body: &str) -> Request<Body> {
         ))
         .body(Body::from(body.to_owned()))
         .unwrap()
+}
+async fn call_method(h: &Harness, method: &str, uri: &str, body: &str) -> (StatusCode, String) {
+    let mut builder = match method {
+        "GET" => Request::get(uri),
+        "POST" => Request::post(uri),
+        "PATCH" => Request::patch(uri),
+        "DELETE" => Request::delete(uri),
+        _ => panic!("unsupported {method}"),
+    };
+    builder = builder
+        .header("content-type", "application/json")
+        .header("authorization", auth_header());
+    let response = h
+        .router
+        .clone()
+        .oneshot(
+            builder
+                .extension(ConnectInfo(
+                    "127.0.0.1:12345".parse::<SocketAddr>().unwrap(),
+                ))
+                .body(Body::from(body.to_owned()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let status = response.status();
+    (status, body_text(response).await)
 }
 #[tokio::test]
 async fn missing_auth_is_rejected() {
@@ -570,4 +604,51 @@ async fn stalled_request_body_hits_the_deadline_with_structured_504() {
     let (status, text) = call(&h, "/v1/guilds/1/player", "").await;
     assert_eq!(status, StatusCode::NOT_FOUND, "{text}");
     assert_eq!(code_of(&text), "not_found");
+}
+
+#[tokio::test]
+async fn nodelink_lyrics_chapters_mix_sponsorblock_http() {
+    let h = app().await;
+    wait_ready(&h).await;
+    join_and_wait(&h, 42, 7).await;
+
+    let (status, text) =
+        call_method(&h, "GET", "/v1/guilds/42/lyrics?encoded=QAAA&lang=en", "").await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    assert!(text.contains("\"source\":\"youtube\""), "{text}");
+    assert!(!text.contains("secret"), "{text}");
+
+    let (status, text) = call_method(&h, "GET", "/v1/guilds/42/chapters?encoded=QAAA", "").await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    assert!(text.contains("Intro"), "{text}");
+
+    let (status, text) = call_method(
+        &h,
+        "POST",
+        "/v1/guilds/42/mix",
+        r#"{"encoded":"MIX","volume":0.5}"#,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    assert!(text.contains("mixId"), "{text}");
+    assert!(!text.contains("synthetic-plugin-secret"), "{text}");
+
+    let (status, text) = call_method(&h, "GET", "/v1/guilds/42/mix", "").await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+
+    let (status, text) = call_method(
+        &h,
+        "PATCH",
+        "/v1/guilds/42/sponsorblock",
+        r#"{"enabled":true,"categories":["sponsor"]}"#,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    assert!(text.contains("segmentCount"), "{text}");
+
+    let (status, text) = call_method(&h, "GET", "/v1/guilds/42/sponsorblock", "").await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+
+    let (status, _) = call_method(&h, "DELETE", "/v1/guilds/42/sponsorblock", "").await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
 }

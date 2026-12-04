@@ -11,6 +11,7 @@ repository.workspace = true
 default = []
 serenity = ["dep:serenity", "straight-rs/serenity"]
 twilight = ["dep:twilight-gateway", "dep:twilight-http", "dep:twilight-model", "straight-rs/twilight"]
+queue = ["dep:straight-rs-queue"]
 test-support = []
 
 [dependencies]
@@ -23,6 +24,7 @@ tokio.workspace = true
 tracing.workspace = true
 straight-rs.workspace = true
 straight-rs-model.workspace = true
+straight-rs-queue = { workspace = true, optional = true }
 serenity = { version = "0.12", default-features = false, features = ["client", "gateway", "model", "rustls_backend"], optional = true }
 twilight-gateway = { version = "0.17.1", optional = true }
 twilight-http = { version = "0.17.1", optional = true }
@@ -33,6 +35,7 @@ tower = "0.5"
 http-body-util.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
 futures-util.workspace = true
+straight-rs-queue.workspace = true
 
 [[example]]
 name = "worker-serenity"

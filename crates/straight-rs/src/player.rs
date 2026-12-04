@@ -8,8 +8,8 @@ use crate::{
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use straight_rs_model::{
-    AddMix, MixLayer, MixTrack, PlayerSponsorBlockState, SetSponsorBlockSegments, UpdateMix,
-    UpdateSponsorBlock,
+    AddMix, MixLayer, MixTrack, PlayerSponsorBlockState, PluginLyrics, SetSponsorBlockSegments,
+    UpdateMix, UpdateSponsorBlock,
 };
 use tokio::sync::broadcast;
 use tokio::sync::broadcast::error::RecvError;
@@ -25,14 +25,19 @@ pub struct Player {
 pub struct PlayerEvents {
     rx: broadcast::Receiver<Event>,
     guild: GuildId,
+    metrics: Arc<crate::metrics::ClientMetrics>,
 }
 
 impl PlayerEvents {
     pub async fn recv(&mut self) -> std::result::Result<Event, RecvError> {
         loop {
-            let e = self.rx.recv().await?;
-            if e.guild() == Some(self.guild) {
-                return Ok(e);
+            match self.rx.recv().await {
+                Ok(e) if e.guild() == Some(self.guild) => return Ok(e),
+                Ok(_) => {}
+                Err(RecvError::Lagged(n)) => {
+                    self.metrics.event_lag(n);
+                }
+                Err(e) => return Err(e),
             }
         }
     }
@@ -104,6 +109,7 @@ impl Player {
         PlayerEvents {
             rx: self.hub.events.subscribe(),
             guild: self.inner.guild,
+            metrics: self.hub.metrics.clone(),
         }
     }
 
@@ -285,6 +291,48 @@ impl Player {
     pub async fn clear_sponsorblock(&self) -> Result<()> {
         let (sid, node) = self.session_rest().await?;
         node.rest().clear_sponsorblock(&sid, self.inner.guild).await
+    }
+
+    /// LavaLyrics: lyrics for the current track.
+    pub async fn current_lyrics(&self) -> Result<PluginLyrics> {
+        let (sid, node) = self.session_rest().await?;
+        node.rest()
+            .current_track_lyrics(&sid, self.inner.guild)
+            .await
+    }
+
+    /// LavaLyrics: subscribe to `LyricsFound` / `LyricsLine` events.
+    pub async fn subscribe_lyrics(&self) -> Result<()> {
+        let (sid, node) = self.session_rest().await?;
+        node.rest().subscribe_lyrics(&sid, self.inner.guild).await
+    }
+
+    /// LavaLyrics: unsubscribe from lyric events.
+    pub async fn unsubscribe_lyrics(&self) -> Result<()> {
+        let (sid, node) = self.session_rest().await?;
+        node.rest().unsubscribe_lyrics(&sid, self.inner.guild).await
+    }
+
+    /// Lavalink SponsorBlock plugin categories (not NodeLink's segment API).
+    pub async fn sponsorblock_categories(&self) -> Result<Vec<String>> {
+        let (sid, node) = self.session_rest().await?;
+        node.rest()
+            .get_sponsorblock_categories(&sid, self.inner.guild)
+            .await
+    }
+
+    pub async fn set_sponsorblock_categories(&self, categories: &[String]) -> Result<()> {
+        let (sid, node) = self.session_rest().await?;
+        node.rest()
+            .set_sponsorblock_categories(&sid, self.inner.guild, categories)
+            .await
+    }
+
+    pub async fn clear_sponsorblock_categories(&self) -> Result<()> {
+        let (sid, node) = self.session_rest().await?;
+        node.rest()
+            .clear_sponsorblock_categories(&sid, self.inner.guild)
+            .await
     }
 
     /// Open NodeLink voice-receive WebSocket for this guild (experimental).
