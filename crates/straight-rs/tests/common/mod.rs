@@ -314,10 +314,20 @@ async fn rest_handler(
             if delay > 0 {
                 tokio::time::sleep(Duration::from_millis(u64::from(delay))).await;
             }
-            if s.fail_next_patches
-                .fetch_update(SeqCst, SeqCst, |n| n.checked_sub(1))
-                .is_ok()
-            {
+            // Decrement fail_next_patches if > 0 (avoid deprecated Atomic::fetch_update).
+            let fail_patch = loop {
+                let n = s.fail_next_patches.load(SeqCst);
+                if n == 0 {
+                    break false;
+                }
+                if s.fail_next_patches
+                    .compare_exchange(n, n - 1, SeqCst, SeqCst)
+                    .is_ok()
+                {
+                    break true;
+                }
+            };
+            if fail_patch {
                 return (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"timestamp": 1, "status": 500,
                     "error": "Internal Server Error", "message": "injected failure", "path": path})))
                     .into_response();
