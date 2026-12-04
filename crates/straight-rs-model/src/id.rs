@@ -41,9 +41,15 @@ macro_rules! id_type {
     };
 }
 
-id_type!(/// Discord guild id.
-    GuildId);
-id_type!(/// Discord channel id.
-    ChannelId);
-id_type!(/// Discord user id.
-    UserId);
+id_type!(
+    /// Discord guild id.
+    GuildId
+);
+id_type!(
+    /// Discord channel id.
+    ChannelId
+);
+id_type!(
+    /// Discord user id.
+    UserId
+);
